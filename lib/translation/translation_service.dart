@@ -409,11 +409,16 @@ class TranslationService {
         );
         if (cached != null && cached.trim().isNotEmpty) return cached;
         _beforeRequest(scope, flight);
-        // Attribute the flight once, even if the first reader left while the
-        // shared disk lookup was pending. This is not a provider receipt.
-        for (final caller
-            in flight.callers.keys.whereType<NovelRequestToken>()) {
-          if (caller.isCancelled || caller.onAttempt == null) continue;
+        // A peer can permit the flight even if its original reader paused
+        // during the cache lookup. Attribute it to one eligible reader only.
+        for (final entry in flight.callers.entries) {
+          final caller = entry.key;
+          if (caller is! NovelRequestToken ||
+              caller.isCancelled ||
+              caller.onAttempt == null ||
+              entry.value?.call() == false) {
+            continue;
+          }
           caller.onAttempt!(trimmed.runes.length);
           break;
         }

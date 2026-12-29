@@ -426,6 +426,50 @@ void main() {
     },
   );
 
+  test(
+    'only the permitted reader counts a shared request after the owner pauses',
+    () async {
+      final cache = _DelayedCache();
+      final client = _PaidClient();
+      final service = TranslationService(
+        owner: () => 'fixture',
+        textCache: cache,
+        imageCache: cache,
+        client: client,
+      );
+      const config = TranslationSettings(textKey: 'fake');
+      final firstCounts = <int>[];
+      final secondCounts = <int>[];
+      final first = NovelRequestToken()..onAttempt = firstCounts.add;
+      final second = NovelRequestToken()..onAttempt = secondCounts.add;
+      var permitted = true;
+      final owner = service.text(
+        'abc',
+        config,
+        first,
+        canRequest: () => permitted,
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(cache.reads, hasLength(1));
+      final peer = service.text('abc', config, second, canRequest: () => true);
+      permitted = false;
+      expect(client.sent, isEmpty);
+      cache.first.complete();
+      expect(await Future.wait([owner, peer]), ['ABC', 'ABC']);
+      expect(first.isCancelled, isFalse);
+      expect(second.isCancelled, isFalse);
+      expect(cache.reads, hasLength(1));
+      expect(client.sent, ['abc']);
+      expect(
+        [firstCounts, secondCounts],
+        [
+          <int>[],
+          [3],
+        ],
+      );
+    },
+  );
+
   testWidgets(
     'offline partial toggles and single-batch resume never replay a success',
     (tester) async {
