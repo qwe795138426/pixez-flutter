@@ -2,6 +2,7 @@ import 'package:dio/dio.dart';
 import 'package:freezed_annotation/freezed_annotation.dart';
 import 'package:pixez/models/bookmark_detail.dart';
 import 'package:pixez/network/api_client.dart';
+import 'package:pixez/page/user/bookmark/bookmark_changes.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 part 'tag_for_illust_store.freezed.dart';
@@ -44,10 +45,18 @@ class TagForIllustStore extends _$TagForIllustStore {
     state = state.copyWith(tags: tags, checkList: checkList);
   }
 
+  int _fetchRevision = 0;
+
   Future<void> fetch() async {
+    final revision = ++_fetchRevision;
+    final session = ref.read(bookmarkSessionProvider);
+    final snapshot = session.snapshot;
     try {
       Response response = await apiClient.getIllustBookmarkDetail(id);
-      if (!ref.mounted) return;
+      if (!ref.mounted ||
+          !session.isCurrent(snapshot) ||
+          revision != _fetchRevision)
+        return;
       BookMarkDetailResponse bookMarkDetailResponse =
           BookMarkDetailResponse.fromJson(response.data);
       final tags = bookMarkDetailResponse.bookmarkDetail.tags.toList();
@@ -59,7 +68,10 @@ class TagForIllustStore extends _$TagForIllustStore {
         errorMessage: null,
       );
     } catch (e) {
-      if (!ref.mounted) return;
+      if (!ref.mounted ||
+          !session.isCurrent(snapshot) ||
+          revision != _fetchRevision)
+        return;
       state = state.copyWith(errorMessage: "" + e.toString());
     }
   }

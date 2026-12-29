@@ -17,12 +17,17 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:bot_toast/bot_toast.dart';
+
 import 'package:dio/dio.dart';
 import 'package:freezed_annotation/freezed_annotation.dart';
+import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:pixez/models/illust.dart';
 import 'package:pixez/models/user_detail.dart';
 import 'package:pixez/network/api_client.dart';
 import 'package:pixez/page/history/history_store.dart';
+import 'package:pixez/page/user/bookmark/bookmark_changes.dart';
+import 'package:pixez/store/account_store.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 part 'user_store.freezed.dart';
@@ -43,76 +48,82 @@ abstract class UserState with _$UserState {
 class UserStore extends _$UserStore {
   @override
   UserState build(int id, User? user) {
+    ref.watch(accountStoreProvider.select((s) => s.now?.userId));
     return UserState(user: user, isFollow: user?.isFollowed ?? false);
   }
 
-  Future<void> followWithRestrict(bool follow, String restrict) async {
-    try {
-      if (!follow) {
-        await apiClient.postUnFollowUser(id);
-        if (!ref.mounted) return;
-        state.userDetail?.user.isFollowed = false;
-        state.user?.isFollowed = false;
-        state = state.copyWith(isFollow: false);
-      } else {
-        await apiClient.postUserFollowAdd(id, restrict);
-        if (!ref.mounted) return;
-        state.userDetail?.user.isFollowed = true;
-        state.user?.isFollowed = true;
-        state = state.copyWith(isFollow: true);
-      }
-    } on DioException catch (e) {
-      if (e.response != null &&
-          e.response!.statusCode == HttpStatus.badRequest) {}
-    }
+  BookmarkSessionSnapshot? _savingSession;
+  int _revision = 0;
+  int _fetchRevision = 0;
+
+  Future<void> follow({bool needPrivate = false, User? source}) {
+    final previous = state.user == null
+        ? source?.isFollowed ?? false
+        : state.isFollow;
+    return followWithRestrict(
+      !previous,
+      needPrivate ? 'private' : 'public',
+      source: source,
+    );
   }
 
-  Future<void> follow({bool needPrivate = false}) async {
-    if (state.user!.isFollowed!) {
-      try {
-        await apiClient.postUnFollowUser(id);
-        if (!ref.mounted) return;
-        state.userDetail?.user.isFollowed = false;
-        state.user?.isFollowed = false;
-        state = state.copyWith(isFollow: false);
-      } on DioException catch (e) {
-        if (e.response != null &&
-            e.response!.statusCode == HttpStatus.badRequest) {}
-      }
-      return;
+  Future<void> followWithRestrict(
+    bool follow,
+    String restrict, {
+    User? source,
+  }) async {
+    final session = ref.read(bookmarkSessionProvider);
+    final snapshot = session.snapshot;
+    if (_savingSession == snapshot) return;
+    final previous = state.user == null
+        ? source?.isFollowed ?? false
+        : state.isFollow;
+    final link = ref.keepAlive();
+    _savingSession = snapshot;
+    _revision++;
+    void update(bool value) {
+      source?.isFollowed = value;
+      user?.isFollowed = value;
+      state.userDetail?.user.isFollowed = value;
+      state.user?.isFollowed = value;
+      state = state.copyWith(user: state.user ?? source, isFollow: value);
     }
-    if (needPrivate) {
-      try {
-        await apiClient.postFollowUser(id, 'private');
-        if (!ref.mounted) return;
-        state.userDetail?.user.isFollowed = true;
-        state.user?.isFollowed = true;
-        state = state.copyWith(isFollow: true);
-      } on DioException catch (e) {
-        if (e.response != null &&
-            e.response!.statusCode == HttpStatus.badRequest) {}
+
+    try {
+      update(follow);
+      if (follow) {
+        await apiClient.postUserFollowAdd(id, restrict);
+      } else {
+        await apiClient.postUnFollowUser(id);
       }
-    } else {
-      try {
-        await apiClient.postFollowUser(id, 'public');
-        if (!ref.mounted) return;
-        state.userDetail?.user.isFollowed = true;
-        state.user?.isFollowed = true;
-        state = state.copyWith(isFollow: true);
-      } on DioException catch (e) {
-        if (e.response != null &&
-            e.response!.statusCode == HttpStatus.badRequest) {}
+    } catch (_) {
+      if (ref.mounted && session.isCurrent(snapshot)) {
+        update(previous);
+        BotToast.showText(text: '关注操作失败，请重试');
       }
+    } finally {
+      if (_savingSession == snapshot) _savingSession = null;
+      link.close();
     }
   }
 
   Future<void> firstFetch() async {
     final visitTime = DateTime.now().millisecondsSinceEpoch;
+    final revision = _revision;
+    final request = ++_fetchRevision;
+    final session = ref.read(bookmarkSessionProvider);
+    final snapshot = session.snapshot;
+    final pending = _savingSession == snapshot;
     try {
       state = state.copyWith(errorMessage: null);
       Response response = await apiClient.getUser(id);
-      if (!ref.mounted) return;
+      if (!ref.mounted ||
+          !session.isCurrent(snapshot) ||
+          request != _fetchRevision)
+        return;
       UserDetail userDetail = UserDetail.fromJson(response.data);
+      if (pending || revision != _revision)
+        userDetail.user.isFollowed = state.isFollow;
       state.user?.isFollowed = userDetail.user.isFollowed;
       state = state.copyWith(
         userDetail: userDetail,
@@ -123,11 +134,20 @@ class UserStore extends _$UserStore {
         ref.read(historyProvider).recordArtist(userDetail.user, visitTime),
       );
     } on DioException catch (e) {
-      if (!ref.mounted) return;
+      if (!ref.mounted ||
+          !session.isCurrent(snapshot) ||
+          request != _fetchRevision)
+        return;
       if (e.response != null && e.response!.statusCode == HttpStatus.notFound) {
         state = state.copyWith(errorMessage: '404');
       } else {
         state = state.copyWith(errorMessage: e.toString());
+      }
+    } catch (_) {
+      if (ref.mounted &&
+          session.isCurrent(snapshot) &&
+          request == _fetchRevision) {
+        state = state.copyWith(errorMessage: 'Invalid profile');
       }
     }
   }

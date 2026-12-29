@@ -17,6 +17,7 @@
 import 'dart:io';
 import 'dart:math';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter_displaymode/flutter_displaymode.dart';
 import 'package:freezed_annotation/freezed_annotation.dart';
 import 'package:material_ui/material_ui.dart';
@@ -141,6 +142,10 @@ abstract class UserSettingState with _$UserSettingState {
 @Riverpod(keepAlive: true)
 class UserSetting extends _$UserSetting {
   late SharedPreferences prefs;
+
+  // Offline cache fixtures supply their own transport instead of native RHTTP.
+  @visibleForTesting
+  Future<void> Function() rebuildImageTransport = PixivImage.generatePixivCache;
   Future<void> _pendingNetworkSettings = Future<void>.value();
   static const String ZOOM_QUALITY_KEY = "zoom_quality";
   static const String FEED_PREVIEW_QUALITY = "feed_preview_quality";
@@ -337,7 +342,7 @@ class UserSetting extends _$UserSetting {
           throw StateError('Could not save the image source');
         }
         state = state.copyWith(pictureSource: source);
-        await PixivImage.generatePixivCache();
+        await rebuildImageTransport();
       } catch (_) {
         state = state.copyWith(pictureSource: previous);
         if (stored == null) {
@@ -348,7 +353,6 @@ class UserSetting extends _$UserSetting {
         rethrow;
       }
       ref.read(splashStoreProvider.notifier).setHost(source);
-      ref.read(fetcherProvider).reloadNetwork();
     });
   }
 
@@ -454,7 +458,7 @@ class UserSetting extends _$UserSetting {
     await Hoster.initMap();
     ref.read(splashStoreProvider.notifier).setHost(state.pictureSource);
     state = state.copyWith(themeInitState: 1);
-    appContainer.read(fetcherProvider).start(state.pictureSource);
+    appContainer.read(fetcherProvider).start();
   }
 
   Future<void> _applyNetworkClients({
@@ -725,7 +729,6 @@ class UserSetting extends _$UserSetting {
       state = state.copyWith(networkMode: value, pictureSource: source);
       ref.read(splashStoreProvider.notifier).setHost(source);
       await _applyNetworkClients();
-      appContainer.read(fetcherProvider).reloadNetwork();
     });
   }
 
@@ -796,7 +799,6 @@ class UserSetting extends _$UserSetting {
       }
       state = state.copyWith(proxyUrl: url);
       await _applyNetworkClients(force: true);
-      appContainer.read(fetcherProvider).reloadNetwork();
     });
   }
 

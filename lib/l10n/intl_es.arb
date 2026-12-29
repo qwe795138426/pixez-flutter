@@ -1,4 +1,8 @@
 {
+  "galleryReadingShelf": "Seguir leyendo",
+  "galleryEnterFullscreen": "Entrar en pantalla completa",
+  "galleryExitFullscreen": "Salir de pantalla completa",
+  "galleryLatestRanking": "Más reciente",
   "about": "Sobre",
   "about_picture": "Ilustraciones relatado",
   "account_change": "Cambiar cuenta",

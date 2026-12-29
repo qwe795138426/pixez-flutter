@@ -17,10 +17,15 @@
 import 'package:easy_refresh/easy_refresh.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:pixez/component/pixez_default_header.dart';
+import 'package:pixez/component/gallery.dart';
+import 'package:pixez/component/content_feedback.dart';
 import 'package:pixez/exts.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pixez/component/pixiv_image.dart';
 import 'package:pixez/i18n.dart';
+import 'package:pixez/page/novel/history/novel_history_page.dart';
+import 'package:pixez/page/novel/new/novel_new_page.dart';
+import 'package:pixez/page/novel/rank/novel_rank_page.dart';
 import 'package:pixez/models/novel_recom_response.dart';
 import 'package:pixez/network/api_client.dart';
 import 'package:pixez/page/novel/component/novel_bookmark_button.dart';
@@ -31,6 +36,8 @@ import 'package:pixez/utils/haptic_util.dart';
 import 'package:pixez/page/novel/user/novel_users_page.dart';
 
 class NovelRecomPage extends ConsumerStatefulWidget {
+  const NovelRecomPage({super.key, this.scrollController});
+  final ScrollController? scrollController;
   @override
   _NovelRecomPageState createState() => _NovelRecomPageState();
 }
@@ -39,6 +46,7 @@ class _NovelRecomPageState extends ConsumerState<NovelRecomPage>
     with AutomaticKeepAliveClientMixin {
   late final String _tag = '${identityHashCode(this)}';
   late EasyRefreshController _easyRefreshController;
+  bool _initialLoad = true;
 
   @override
   void initState() {
@@ -47,13 +55,15 @@ class _NovelRecomPageState extends ConsumerState<NovelRecomPage>
       controlFinishRefresh: true,
     );
     super.initState();
-    Future.microtask(() {
-      ref
+    Future.microtask(() async {
+      if (!mounted) return;
+      await ref
           .read(novelLightingStoreProvider(_tag).notifier)
           .bind(
             () => apiClient.getNovelRecommended(),
             controller: _easyRefreshController,
           );
+      if (mounted) setState(() => _initialLoad = false);
     });
   }
 
@@ -64,21 +74,32 @@ class _NovelRecomPageState extends ConsumerState<NovelRecomPage>
   }
 
   Widget _buildFirstRow(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.only(top: 10.0),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: <Widget>[
-          Container(
-            child: Padding(
-              child: Text(
-                I18n.of(context).recommend,
-                style: TextStyle(
-                  color: Theme.of(context).textTheme.titleLarge!.color,
-                ),
-              ),
-              padding: EdgeInsets.only(left: 8.0, bottom: 10.0),
+    final strings = I18n.of(context);
+    return GallerySection(
+      title: strings.recommend,
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          IconButton(
+            tooltip: strings.rank,
+            icon: const Icon(Icons.leaderboard_outlined),
+            onPressed: () =>
+                Navigator.of(context)
+                    .push(MaterialPageRoute(builder: (_) => NovelRankPage())),
+          ),
+          IconButton(
+            tooltip: strings.news,
+            icon: const Icon(Icons.dynamic_feed_outlined),
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute(builder: (_) => Scaffold(body: NovelNewPage())),
             ),
+          ),
+          IconButton(
+            tooltip: strings.history_record,
+            icon: const Icon(Icons.history),
+            onPressed: () =>
+                Navigator.of(context)
+                    .push(MaterialPageRoute(builder: (_) => NovelHistory())),
           ),
         ],
       ),
@@ -88,185 +109,160 @@ class _NovelRecomPageState extends ConsumerState<NovelRecomPage>
   @override
   Widget build(BuildContext context) {
     super.build(context);
+    final state = ref.watch(novelLightingStoreProvider(_tag));
+    ref.watch(muteStoreProvider);
+    final novels = state.novels.where((n) => !n.hateByUser()).toList();
     return EasyRefresh.builder(
       header: PixezDefault.header(context),
+      footer: PixezDefault.footer(context),
       onRefresh: () =>
           ref.read(novelLightingStoreProvider(_tag).notifier).fetch(),
       onLoad: () => ref.read(novelLightingStoreProvider(_tag).notifier).next(),
       controller: _easyRefreshController,
       callRefreshOverOffset: 10,
-      refreshOnStart: true,
       childBuilder: (context, physics) {
-        final state = ref.watch(novelLightingStoreProvider(_tag));
         return CustomScrollView(
           physics: physics,
+          controller: widget.scrollController,
           slivers: [
-            SliverAppBar(
-              elevation: 0.0,
-              titleSpacing: 0.0,
-              automaticallyImplyLeading: false,
-              backgroundColor: Colors.transparent,
-              title: _buildFirstRow(context),
+            SliverToBoxAdapter(child: _buildFirstRow(context)),
+            if (novels.isNotEmpty)
+              SliverList.builder(
+                itemCount: novels.length,
+                itemBuilder: (_, i) => _buildItem(context, novels[i]),
+              )
+            else
+              SliverFillRemaining(
+                hasScrollBody: false,
+                child: _initialLoad
+                    ? const ContentLoading()
+                    : ContentFeedback(
+                        onRetry: state.errorMessage == null
+                            ? null
+                            : () => ref
+                                  .read(
+                                    novelLightingStoreProvider(_tag).notifier,
+                                  )
+                                  .fetch(),
+                      ),
+              ),
+            SliverToBoxAdapter(
+              child: SizedBox(height: MediaQuery.paddingOf(context).bottom),
             ),
-            if (state.novels.isNotEmpty) _buildSliverList(state),
           ],
         );
       },
     );
   }
 
-  SliverList _buildSliverList(NovelLightingState state) {
-    ref.watch(muteStoreProvider);
-    final novels = state.novels
-        .where((element) => !element.hateByUser())
-        .toList();
-    return SliverList(
-      delegate: SliverChildBuilderDelegate((BuildContext context, int index) {
-        Novel novel = novels[index];
-        return _buildItem(context, novel, index);
-      }, childCount: novels.length),
-    );
-  }
-
-  Widget _buildItem(BuildContext context, Novel novel, int index) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 4.0),
-      child: InkWell(
-        onTap: () {
-          HapticUtil.selectionClick();
-          Navigator.of(context, rootNavigator: true).push(
-            MaterialPageRoute(
-              builder: (BuildContext context) =>
-                  NovelViewerPage(id: novel.id, novel: novel),
-            ),
-          );
-        },
-        child: Card(
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Expanded(
-                flex: 5,
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 8.0),
-                      child: PixivImage(novel.imageUrls.medium, width: 80),
+  Widget _buildItem(BuildContext context, Novel novel) {
+    final text = Theme.of(context).textTheme;
+    final muted = Theme.of(context).colorScheme.onSurfaceVariant;
+    return InkWell(
+      onTap: () {
+        HapticUtil.selectionClick();
+        Navigator.of(context, rootNavigator: true).push(
+          MaterialPageRoute(
+            builder: (_) => NovelViewerPage(id: novel.id, novel: novel),
+          ),
+        );
+      },
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(Gallery.gutter, 12, 8, 0),
+        child: Column(
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                ClipRRect(
+                  borderRadius: Gallery.radius,
+                  child: SizedBox(
+                    width: 64,
+                    height: 88,
+                    child: PixivImage(
+                      novel.imageUrls.medium,
+                      fit: BoxFit.cover,
                     ),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Padding(
-                            padding: const EdgeInsets.only(top: 8.0, left: 8.0),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        novel.title,
+                        maxLines: 3,
+                        overflow: TextOverflow.ellipsis,
+                        style: text.titleMedium,
+                      ),
+                      InkWell(
+                        onTap: () =>
+                            Navigator.of(context, rootNavigator: true).push(
+                              MaterialPageRoute(
+                                builder: (_) =>
+                                    NovelUsersPage(id: novel.user.id),
+                              ),
+                            ),
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(
+                            minHeight: Gallery.touch,
+                          ),
+                          child: Align(
+                            alignment: AlignmentDirectional.centerStart,
                             child: Text(
-                              novel.title,
+                              novel.user.name,
+                              maxLines: 2,
                               overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context).textTheme.bodyLarge,
-                              maxLines: 3,
+                              style: text.bodyMedium?.copyWith(
+                                color: Theme.of(context).colorScheme.primary,
+                              ),
                             ),
                           ),
-                          Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8.0,
+                        ),
+                      ),
+                      Wrap(
+                        spacing: 12,
+                        runSpacing: 4,
+                        children: [
+                          for (final (icon, value) in [
+                            (Icons.subject_rounded, novel.textLength),
+                            (
+                              Icons.favorite_outline_rounded,
+                              novel.totalBookmarks,
                             ),
-                            child: Row(
-                              crossAxisAlignment: CrossAxisAlignment.center,
+                          ])
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
                               children: [
-                                GestureDetector(
-                                  behavior: HitTestBehavior.opaque,
-                                  onTap: () {
-                                    Navigator.of(
-                                      context,
-                                      rootNavigator: true,
-                                    ).push(
-                                      MaterialPageRoute(
-                                        builder: (_) =>
-                                            NovelUsersPage(id: novel.user.id),
-                                      ),
-                                    );
-                                  },
-                                  child: Text(
-                                    novel.user.name,
-                                    maxLines: 1,
-                                    style: Theme.of(context)
-                                        .textTheme
-                                        .bodySmall!
-                                        .copyWith(
-                                          color: Theme.of(context)
-                                              .colorScheme
-                                              .secondary,
-                                        ),
-                                  ),
-                                ),
-                                Padding(
-                                  padding: EdgeInsets.only(left: 8),
-                                  child: Row(
-                                    children: [
-                                      Icon(
-                                        Icons.article,
-                                        size: 12,
-                                        color: Theme.of(context)
-                                            .textTheme
-                                            .labelSmall!
-                                            .color,
-                                      ),
-                                      SizedBox(width: 2),
-                                      Text(
-                                        '${novel.textLength}',
-                                        style: Theme.of(context)
-                                            .textTheme
-                                            .labelSmall,
-                                      ),
-                                    ],
-                                  ),
+                                Icon(icon, size: 16, color: muted),
+                                const SizedBox(width: 4),
+                                Flexible(
+                                  child: Text('$value', style: text.bodySmall),
                                 ),
                               ],
                             ),
-                          ),
-                          Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8.0,
-                            ),
-                            child: Wrap(
-                              crossAxisAlignment: WrapCrossAlignment.center,
-                              spacing: 2, // gap between adjacent chips
-                              runSpacing: 0,
-                              children: [
-                                for (var f in novel.tags)
-                                  Text(
-                                    f.name,
-                                    style: Theme.of(context)
-                                        .textTheme
-                                        .bodySmall,
-                                  ),
-                              ],
-                            ),
-                          ),
-                          Container(height: 8.0),
                         ],
                       ),
-                    ),
-                  ],
+                      if (novel.tags.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 4),
+                          child: Text(
+                            novel.tags.map((tag) => '#${tag.name}').join('  '),
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: text.bodySmall,
+                          ),
+                        ),
+                    ],
+                  ),
                 ),
-              ),
-              Expanded(
-                flex: 1,
-                child: Column(
-                  mainAxisSize: MainAxisSize.max,
-                  children: [
-                    NovelBookmarkButton(novel: novel),
-                    Text(
-                      '${novel.totalBookmarks}',
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
+                NovelBookmarkButton(novel: novel),
+              ],
+            ),
+            const SizedBox(height: 12),
+            const Divider(),
+          ],
         ),
       ),
     );

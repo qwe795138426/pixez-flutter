@@ -17,79 +17,79 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:pixez/i18n.dart';
+import 'package:pixez/component/gallery.dart';
 import 'package:pixez/page/about/languages.dart';
 import 'package:pixez/store/user_setting.dart';
 
-class InitPage extends ConsumerStatefulWidget {
-  @override
-  _InitPageState createState() => _InitPageState();
-}
+class InitPage extends ConsumerWidget {
+  const InitPage({super.key});
 
-class _InitPageState extends ConsumerState<InitPage> {
-  final languageList = Languages.map((e) => e.language).toList();
-  var currentIndex = 0;
+  // Endonyms remain recognizable before the UI language has been chosen.
+  static const names = <String, String>{
+    'en-US': 'English',
+    'zh-CN': '简体中文',
+    'zh-TW': '繁體中文',
+    'ja': '日本語',
+    'ko': '한국어',
+    'ru': 'Русский',
+    'es': 'Español',
+    'tr': 'Türkçe',
+    'id': 'Bahasa Indonesia',
+    'fil': 'Filipino',
+    'de': 'Deutsch',
+    'fa': 'فارسی',
+    'ar': 'العربية',
+  };
 
   @override
-  Widget build(BuildContext context) {
-    final userSetting = ref.watch(userSettingProvider);
-    return Scaffold(
-      body: Container(
-        child: Center(
-          child: Column(
-            children: <Widget>[
-              AppBar(
-                backgroundColor: Colors.transparent,
-                automaticallyImplyLeading: false,
-                elevation: 0.0,
-                surfaceTintColor: Colors.transparent,
-              ),
+  Widget build(BuildContext context, WidgetRef ref) {
+    final selected = ref.watch(
+      userSettingProvider.select((s) => s.languageNum),
+    );
+    final scheme = Theme.of(context).colorScheme;
+    return Material(
+      color: Theme.of(context).scaffoldBackgroundColor,
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 560),
+          child: ListView(
+            children: [
               Padding(
-                padding: const EdgeInsets.all(8.0),
-                child: Text(
-                  I18n.of(context).select_language,
-                  style: Theme.of(context).textTheme.headlineSmall,
-                  textAlign: TextAlign.center,
+                padding: const EdgeInsets.fromLTRB(
+                  Gallery.gutter,
+                  24,
+                  Gallery.gutter,
+                  12,
                 ),
-              ),
-              Padding(
-                padding: const EdgeInsets.all(32.0),
-                child: Center(
-                  child: Text("Select Language\n语言选择\n語言選擇\n言語を選択してください"),
-                ),
-              ),
-              Expanded(
-                child: Container(
-                  width: MediaQuery.of(context).size.width / 2,
-                  child: ListView.builder(
-                    itemBuilder: (context, index) {
-                      final title = languageList[index];
-                      return AnimatedOpacity(
-                        duration: Duration(milliseconds: 300),
-                        opacity: userSetting.languageNum == index ? 1 : 0.3,
-                        child: ListTile(
-                          title: Text(
-                            title,
-                            style: Theme.of(context).textTheme.titleSmall,
-                          ),
-                          onTap: () async {
-                            await ref
-                                .read(userSettingProvider.notifier)
-                                .setLanguageNum(index);
-                            setState(() {});
-                          },
-                          trailing: Icon(
-                            Icons.check,
-                            color: userSetting.languageNum == index
-                                ? Theme.of(context).textTheme.bodyLarge!.color
-                                : Colors.transparent,
-                          ),
+                child: Row(
+                  children: [
+                    Icon(Icons.translate_outlined, color: scheme.primary),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Semantics(
+                        header: true,
+                        child: Text(
+                          I18n.of(context).select_language,
+                          style: Theme.of(context).textTheme.titleLarge,
                         ),
-                      );
-                    },
-                    itemCount: languageList.length,
-                  ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
+              for (final (index, language) in Languages.indexed)
+                ListTile(
+                  selected: selected == index,
+                  selectedTileColor: scheme.surfaceContainer,
+                  selectedColor: scheme.primary,
+                  title: Text(names[language.language] ?? language.language),
+                  trailing: selected == index
+                      ? const Icon(Icons.check_rounded)
+                      : null,
+                  onTap: () => ref
+                      .read(userSettingProvider.notifier)
+                      .setLanguageNum(index),
+                ),
             ],
           ),
         ),

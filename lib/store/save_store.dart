@@ -22,6 +22,7 @@ import 'dart:typed_data';
 import 'package:bot_toast/bot_toast.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:pixez/component/pixiv_image.dart';
 import 'package:pixez/document_plugin.dart';
 import 'package:pixez/er/app_container.dart';
 import 'package:pixez/er/fetcher.dart';
@@ -91,9 +92,7 @@ Future<String> buildSaveFileName(
       );
       if (result != null && result.isNotEmpty) return result;
     } else {
-      await appContainer
-          .read(userSettingProvider.notifier)
-          .setFileNameEval(0);
+      await appContainer.read(userSettingProvider.notifier).setFileNameEval(0);
     }
   }
   final result = userSetting.format
@@ -129,10 +128,13 @@ class SaveStore {
   }
 
   void listenBehavior(SaveStream stream) {
+    final owner = ctx;
+    if (owner == null || !owner.mounted) return;
+    final strings = I18n.of(owner);
     switch (stream.state) {
       case SaveState.SUCCESS:
         Toaster.downloadOk(
-          "${stream.data.title} (p${stream.index ?? 0}) ${I18n.of(ctx!).saved}",
+          "${stream.data.title} (p${stream.index ?? 0}) ${strings.saved}",
         );
         break;
       case SaveState.JOIN:
@@ -148,7 +150,8 @@ class SaveStore {
                   IconButton(
                     icon: Icon(Icons.arrow_downward),
                     onPressed: () {
-                      Navigator.of(ctx!, rootNavigator: true).push(
+                      if (!owner.mounted) return;
+                      Navigator.of(owner, rootNavigator: true).push(
                         MaterialPageRoute(
                           builder: (context) {
                             return JobPage();
@@ -162,7 +165,7 @@ class SaveStore {
                       horizontal: 8.0,
                       vertical: 8.0,
                     ),
-                    child: Text("${I18n.of(ctx!).append_to_query}"),
+                    child: Text("${strings.append_to_query}"),
                   ),
                 ],
               ),
@@ -179,7 +182,8 @@ class SaveStore {
             child: Card(
               child: GestureDetector(
                 onTap: () {
-                  Navigator.of(ctx!, rootNavigator: true).push(
+                  if (!owner.mounted) return;
+                  Navigator.of(owner, rootNavigator: true).push(
                     MaterialPageRoute(
                       builder: (context) {
                         return JobPage();
@@ -196,7 +200,7 @@ class SaveStore {
                         horizontal: 8.0,
                         vertical: 8.0,
                       ),
-                      child: Text("${I18n.of(ctx!).already_in_query}"),
+                      child: Text("${strings.already_in_query}"),
                     ),
                     IconButton(
                       onPressed: () async {
@@ -205,6 +209,7 @@ class SaveStore {
                               stream.entity as QueueRetryEntity;
                           final id = entity.taskPersist.id;
                           if (id != null) {
+                            final scope = PixivImageScope.current();
                             await appContainer
                                 .read(fetcherProvider)
                                 .taskPersistProvider
@@ -213,6 +218,7 @@ class SaveStore {
                               entity.url,
                               entity.illusts,
                               entity.fileName,
+                              scope,
                             );
                           }
                         }
@@ -248,7 +254,7 @@ class SaveStore {
                       vertical: 8.0,
                     ),
                     child: Text(
-                      "${stream.data.title} (p${stream.index ?? 0}) ${I18n.of(ctx!).already_saved}",
+                      "${stream.data.title} (p${stream.index ?? 0}) ${strings.already_saved}",
                     ),
                   ),
                 ],
@@ -267,7 +273,12 @@ class SaveStore {
     return directory;
   }
 
-  _joinQueue(String url, Illusts illusts, String fileName) async {
+  Future<void> _joinQueue(
+    String url,
+    Illusts illusts,
+    String fileName,
+    PixivImageScope scope,
+  ) async {
     final fetcher = appContainer.read(fetcherProvider);
     final result = await fetcher.taskPersistProvider.getAccount(url);
     if (result != null) {
@@ -293,11 +304,12 @@ class SaveStore {
     );
     try {
       await fetcher.taskPersistProvider.insert(taskPersist);
-      fetcher.save(url, illusts, fileName);
+      await fetcher.save(url, illusts, fileName, scope: scope);
     } catch (e) {}
   }
 
-  _saveInternal(
+  Future<void> _saveInternal(
+    PixivImageScope scope,
     String url,
     Illusts illusts,
     String fileName,
@@ -317,7 +329,7 @@ class SaveStore {
       } catch (e) {}
     }
     streamController.add(SaveStream(SaveState.JOIN, illusts, index: index));
-    _joinQueue(url, illusts, fileName);
+    await _joinQueue(url, illusts, fileName, scope);
   }
 
   Future<void> saveToGalleryWithUser(
@@ -332,32 +344,20 @@ class SaveStore {
         Platform.isIOS ||
         Platform.isWindows ||
         Platform.isLinux) {
-      try {
-        String overFileName = fileName;
-        if (userSetting.singleFolder) {
-          String name = userName.toLegal();
-          String id = userId.toString();
-          fileName = "${name}_$id/$overFileName";
-        }
-        if (userSetting.overSanityLevelFolder && sanityLevel > 2) {
-          fileName = "sanity/$overFileName";
-        }
-
-        if (userSetting.isClearOldFormatFile)
-          DocumentPlugin.save(
-            uint8list,
-            fileName,
-            clearOld: userSetting.isClearOldFormatFile,
-          );
-        else
-          DocumentPlugin.save(uint8list, fileName);
-      } catch (e) {
-        print(e);
+      final originalName = fileName;
+      if (userSetting.singleFolder) {
+        fileName = '${userName.toLegal()}_$userId/$originalName';
       }
-      return;
-    } else {
-      DocumentPlugin.save(uint8list, fileName);
+      if (userSetting.overSanityLevelFolder && sanityLevel > 2) {
+        fileName = 'sanity/$originalName';
+      }
     }
+    final saved = await DocumentPlugin.save(
+      uint8list,
+      fileName,
+      clearOld: userSetting.isClearOldFormatFile,
+    );
+    if (saved == false) throw StateError('Image save failed');
   }
 
   void uint8ListProcess(Uint8List uint8list) {
@@ -374,7 +374,7 @@ class SaveStore {
     Illusts illusts,
     String fileName,
   ) async {
-    saveToGalleryWithUser(
+    await saveToGalleryWithUser(
       uint8list,
       illusts.user.name,
       illusts.user.id,
@@ -442,6 +442,7 @@ class SaveStore {
     int? index,
     bool redo = false,
   }) async {
+    final scope = PixivImageScope.current();
     if (Platform.isIOS) {
       //IOS APP STORE REVIEW
       final status = await DocumentPlugin.permissionStatus() ?? false;
@@ -454,20 +455,20 @@ class SaveStore {
       String url = illusts.metaSinglePage!.originalImageUrl!;
       memType = url.contains('.png') ? '.png' : '.jpg';
       String fileName = await _handleFileName(illusts, 0, memType);
-      _saveInternal(url, illusts, fileName, 0, redo: redo);
+      await _saveInternal(scope, url, illusts, fileName, 0, redo: redo);
     } else {
       if (index != null) {
         var url = illusts.metaPages[index].imageUrls!.original;
         memType = url.contains('.png') ? '.png' : '.jpg';
         String fileName = await _handleFileName(illusts, index, memType);
-        _saveInternal(url, illusts, fileName, index, redo: redo);
+        await _saveInternal(scope, url, illusts, fileName, index, redo: redo);
       } else {
         int index = 0;
         for (var f in illusts.metaPages) {
           String url = f.imageUrls!.original;
           memType = url.contains('.png') ? '.png' : '.jpg';
           String fileName = await _handleFileName(illusts, index, memType);
-          _saveInternal(url, illusts, fileName, index, redo: redo);
+          await _saveInternal(scope, url, illusts, fileName, index, redo: redo);
           index++;
         }
       }

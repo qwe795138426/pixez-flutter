@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Also the first Flutter canvas; the user's theme dissolves in over it. -->
+    <color name="launch_canvas">#121411</color>
+</resources>

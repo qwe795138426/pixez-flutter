@@ -89,12 +89,17 @@ class _NovelRailState extends ConsumerState<NovelRail> {
         }
       },
       canPop:
+          Navigator.of(context).canPop() ||
           !userSetting.isReturnAgainToExit ||
           _preTime != null &&
               DateTime.now().difference(_preTime!) <= Duration(seconds: 2),
       child: Scaffold(
         floatingActionButton: FloatingActionButton(
           onPressed: () {
+            if (Navigator.of(context).canPop()) {
+              Navigator.of(context).pop();
+              return;
+            }
             Navigator.of(context).pushReplacement(
               MaterialPageRoute(
                 builder: (context) => Platform.isIOS || Platform.isMacOS

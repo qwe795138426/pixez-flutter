@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 12's non-adaptive splash icon viewport is 288dp. The mark in
+     its centre is the same 72dp bitmap as the legacy and Flutter canvases. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:width="288dp" android:height="288dp" android:drawable="@android:color/transparent" />
+    <item android:width="72dp" android:height="72dp" android:gravity="center">
+        <bitmap android:src="@drawable/ic_launcher" android:gravity="fill" />
+    </item>
+</layer-list>

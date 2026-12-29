@@ -17,11 +17,10 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:bot_toast/bot_toast.dart';
-import 'package:cupertino_ui/cupertino_ui.dart'
-    show CupertinoPageTransitionsBuilder;
+import 'package:pixez/component/gallery.dart';
 import 'package:dynamic_color/dynamic_color.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:flutter/scheduler.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/services.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:pixez/constants.dart';
@@ -48,10 +47,25 @@ import 'package:pixez/utils/tray_manager_helper.dart';
 final RouteObserver<ModalRoute<void>> routeObserver =
     RouteObserver<ModalRoute<void>>();
 
+Future<void> _configureAndroidImageCache() async {
+  try {
+    final budget = await const MethodChannel('com.perol.pixez/memory')
+        .invokeMethod<int>('imageCacheMiB');
+    if (budget != null)
+      PaintingBinding.instance.imageCache.maximumSizeBytes =
+          budget * 1024 * 1024;
+  } on MissingPluginException {
+    // Other Flutter hosts use the default cache.
+  } on PlatformException catch (error) {
+    debugPrint('Image cache: $error');
+  }
+}
+
 main(List<String> args) async {
+  WidgetsFlutterBinding.ensureInitialized();
   await Rhttp.init();
   await MmapCache.init();
-  WidgetsFlutterBinding.ensureInitialized();
+  if (Platform.isAndroid) unawaited(_configureAndroidImageCache());
 
   if (Platform.isWindows || Platform.isLinux) {
     // sqflite ffi init
@@ -85,13 +99,47 @@ main(List<String> args) async {
 class MyApp extends ConsumerStatefulWidget {
   final List<String> arguments;
 
-  const MyApp({super.key, required this.arguments});
+  /// Optional entry route for embedded hosts and offline widget verification.
+  /// Normal application startup still uses [SplashPage].
+  final Widget? home;
+
+  const MyApp({super.key, required this.arguments, this.home});
   @override
   _MyAppState createState() => _MyAppState();
 }
 
 class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
   AppLifecycleState? _appState;
+  List<int>? _surfaces;
+
+  Future<void> _readMonet() async {
+    try {
+      final palette = await const OptionalMethodChannel('com.perol.pixez/monet')
+          .invokeListMethod<int>('surfaces');
+      if (!mounted || palette == null || palette.length != 6) return;
+      if (!listEquals(_surfaces, palette)) {
+        setState(() => _surfaces = palette);
+      }
+    } on PlatformException catch (e) {
+      debugPrint('Monet: $e');
+    }
+  }
+
+  ColorScheme _systemScheme(ColorScheme scheme) {
+    final palette = _surfaces;
+    if (palette == null) return scheme;
+    final offset = scheme.brightness == Brightness.light ? 0 : 3;
+    return scheme.copyWith(
+      surfaceContainer: Color(palette[offset]),
+      surfaceContainerHigh: Color(palette[offset + 1]),
+      surfaceContainerHighest: Color(palette[offset + 2]),
+    );
+  }
+
+  @override
+  void didChangePlatformBrightness() {
+    if (Platform.isAndroid) unawaited(_readMonet());
+  }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
@@ -106,7 +154,8 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
   void dispose() {
     TrayManagerHelper.instance.dispose();
     fetcherSubscription.cancel();
-    if (Platform.isIOS) WidgetsBinding.instance.removeObserver(this);
+    if (Platform.isIOS || Platform.isAndroid)
+      WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
 
@@ -128,7 +177,9 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
     });
 
     super.initState();
-    if (Platform.isIOS) WidgetsBinding.instance.addObserver(this);
+    if (Platform.isIOS || Platform.isAndroid)
+      WidgetsBinding.instance.addObserver(this);
+    if (Platform.isAndroid) unawaited(_readMonet());
     Future.delayed(Duration.zero, () {
       SingleInstancePlugin.argsParser(widget.arguments);
     });
@@ -155,13 +206,14 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
     final botToastBuilder = BotToastInit();
     return DynamicColorBuilder(
       builder: (ColorScheme? lightDynamic, ColorScheme? darkDynamic) {
+        if (userSetting.themeInitState != 1) return const LaunchCanvas();
         ColorScheme lightColorScheme;
         ColorScheme darkColorScheme;
         if (userSetting.useDynamicColor &&
             lightDynamic != null &&
             darkDynamic != null) {
-          lightColorScheme = lightDynamic.harmonized();
-          darkColorScheme = darkDynamic.harmonized();
+          lightColorScheme = _systemScheme(lightDynamic.harmonized());
+          darkColorScheme = _systemScheme(darkDynamic.harmonized());
         } else {
           Color primary = userSetting.seedColor;
           lightColorScheme = ColorScheme.fromSeed(seedColor: primary);
@@ -170,71 +222,38 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
             brightness: Brightness.dark,
           );
         }
-        final brightness =
-            SchedulerBinding.instance.platformDispatcher.platformBrightness;
-        if (userSetting.themeInitState != 1) {
-          return Container(
-            color: brightness == Brightness.dark ? Colors.black : Colors.white,
-            child: Center(child: Material(child: CircularProgressIndicator())),
-          );
-        }
         return MaterialApp(
           navigatorObservers: [BotToastNavigatorObserver(), routeObserver],
           locale: userSetting.locale,
-          home: Builder(
-            builder: (context) {
-              return AnnotatedRegion<SystemUiOverlayStyle>(
-                value: SystemUiOverlayStyle(
-                  systemNavigationBarColor: Colors.transparent,
-                  systemNavigationBarDividerColor: Colors.transparent,
-                  systemNavigationBarContrastEnforced: false,
-                  statusBarColor: Colors.transparent,
-                ),
-                child: SplashPage(),
-              );
-            },
-          ),
+          home: widget.home ?? const SplashPage(),
           title: 'PixEz',
           builder: (context, child) {
             if (Platform.isIOS) child = _buildMaskBuilder(context, child);
             child = botToastBuilder(context, child);
             I18n.context = context;
-            return child;
+            final dark = Theme.of(context).brightness == Brightness.dark;
+            return AnnotatedRegion<SystemUiOverlayStyle>(
+              value:
+                  (dark
+                          ? SystemUiOverlayStyle.light
+                          : SystemUiOverlayStyle.dark)
+                      .copyWith(
+                        statusBarColor: Colors.transparent,
+                        systemNavigationBarColor: Colors.transparent,
+                        systemNavigationBarDividerColor: Colors.transparent,
+                        systemNavigationBarContrastEnforced: false,
+                      ),
+              child: child,
+            );
           },
           themeMode: userSetting.themeMode,
-          theme: ThemeData(
-            brightness: Brightness.light,
-            useMaterial3: true,
-            pageTransitionsTheme: const PageTransitionsTheme(
-              builders: {
-                TargetPlatform.android: ZoomPageTransitionsBuilder(),
-                TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
-              },
-            ),
-            primaryColor: lightColorScheme.primary,
-            colorScheme: lightColorScheme,
-            scaffoldBackgroundColor: lightColorScheme.surface,
-            cardColor: lightColorScheme.surfaceContainer,
-            chipTheme: ChipThemeData(backgroundColor: lightColorScheme.surface),
-            canvasColor: lightColorScheme.surfaceContainer,
-            dialogTheme: DialogThemeData(
-              backgroundColor: lightColorScheme.surfaceContainer,
-            ),
+          theme: Gallery.theme(lightColorScheme),
+          darkTheme: Gallery.theme(
+            darkColorScheme,
+            amoled: userSetting.isAMOLED,
           ),
-          darkTheme: ThemeData(
-            brightness: Brightness.dark,
-            useMaterial3: true,
-            pageTransitionsTheme: const PageTransitionsTheme(
-              builders: {
-                TargetPlatform.android: ZoomPageTransitionsBuilder(),
-                TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
-              },
-            ),
-            scaffoldBackgroundColor: userSetting.isAMOLED ? Colors.black : null,
-            // tabBarTheme: TabBarTheme(dividerColor: Colors.transparent),
-            tabBarTheme: TabBarThemeData(dividerColor: Colors.transparent),
-            colorScheme: darkColorScheme,
-          ),
+          themeAnimationDuration: Gallery.motion(context, Gallery.controls),
+          themeAnimationCurve: Gallery.curve,
           localizationsDelegates: [
             AppLocalizations.delegate,
             ...GlobalMaterialLocalizations.delegates,

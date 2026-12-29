@@ -41,15 +41,25 @@ class AccountStore extends _$AccountStore {
     return const AccountState();
   }
 
+  static const _selection = 'account_selected_user_id';
+  static const _legacyIndex = 'account_select_num';
+  int _revision = 0;
+
   Future<void> select(int index) async {
-    await Prefer.setInt('account_select_num', index);
-    state = state.copyWith(now: state.accounts[index], index: index);
+    if (index < 0 || index >= state.accounts.length) return;
+    _revision++;
+    final account = state.accounts[index];
+    state = state.copyWith(now: account, index: index, fetching: false);
+    await Prefer.setString(_selection, account.userId);
   }
 
   Future<void> deleteAll() async {
     await accountProvider.open();
     await accountProvider.deleteAll();
+    _revision++;
     state = const AccountState();
+    await Prefer.remove(_selection);
+    await Prefer.remove(_legacyIndex);
   }
 
   Future<void> updateSingle(AccountPersist accountPersist) async {
@@ -65,23 +75,32 @@ class AccountStore extends _$AccountStore {
   }
 
   Future<void> fetch() async {
+    final revision = ++_revision;
     state = state.copyWith(fetching: true);
     try {
       await accountProvider.open();
-      List<AccountPersist> list = await accountProvider.getAllAccount();
+      final list = await accountProvider.getAllAccount();
       await Prefer.init();
-      var i = Prefer.getInt('account_select_num');
-      if (list.isNotEmpty) {
-        state = state.copyWith(
-          accounts: list,
-          index: i ?? 0,
-          now: list[i ?? 0],
-          fetching: false,
-        );
-      } else {
-        state = state.copyWith(accounts: list, fetching: false);
+      if (!ref.mounted || revision != _revision) return;
+      if (list.isEmpty) {
+        state = const AccountState();
+        await Prefer.remove(_selection);
+        await Prefer.remove(_legacyIndex);
+        return;
       }
-    } catch (e) {}
-    state = state.copyWith(fetching: false);
+      final selected = Prefer.getString(_selection) ?? state.now?.userId;
+      final saved = selected == null
+          ? Prefer.getInt(_legacyIndex) ?? 0
+          : list.indexWhere((a) => a.userId == selected);
+      final index = saved >= 0 && saved < list.length ? saved : 0;
+      state = AccountState(accounts: list, now: list[index], index: index);
+      if (selected != list[index].userId ||
+          Prefer.getString(_selection) == null) {
+        await Prefer.setString(_selection, list[index].userId);
+      }
+    } catch (_) {
+      if (ref.mounted && revision == _revision)
+        state = state.copyWith(fetching: false);
+    }
   }
 }

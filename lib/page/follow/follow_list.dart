@@ -25,11 +25,17 @@ import 'package:pixez/store/account_store.dart';
 
 class FollowList extends ConsumerStatefulWidget {
   final int id;
+  final ScrollController? scrollController;
   final bool? isNovel;
   final bool? isFollowMe;
 
-  FollowList({Key? key, required this.id, this.isNovel, this.isFollowMe})
-    : super(key: key);
+  FollowList({
+    Key? key,
+    required this.id,
+    this.isNovel,
+    this.isFollowMe,
+    this.scrollController,
+  }) : super(key: key);
 
   @override
   ConsumerState<FollowList> createState() => _FollowListState();
@@ -77,14 +83,17 @@ class _FollowListState extends ConsumerState<FollowList> {
 
   @override
   Widget build(BuildContext context) {
-    return Stack(
-      children: <Widget>[
-        PainterList(
-          futureGet: futureGet,
-          isNovel: _isNovel,
-          header: Container(height: _isFollowMe ? 0 : 45),
-        ),
+    return Column(
+      children: [
         if (!_isFollowMe) buildHeader(),
+        Expanded(
+          child: PainterList(
+            key: ValueKey(restrict),
+            futureGet: futureGet,
+            isNovel: _isNovel,
+            scrollController: widget.scrollController,
+          ),
+        ),
       ],
     );
   }

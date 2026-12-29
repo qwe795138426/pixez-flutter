@@ -1,6 +1,7 @@
 import 'dart:io';
 
-import 'package:animations/animations.dart';
+import 'package:pixez/component/gallery.dart';
+import 'package:pixez/i18n.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:pixez/er/leader.dart';
@@ -17,91 +18,81 @@ class GuidePage extends ConsumerStatefulWidget {
 }
 
 class _GuidePageState extends ConsumerState<GuidePage> {
-  late List<Widget> _pageList;
   int index = 0;
-  bool isNext = true;
+  bool busy = false;
 
-  @override
-  void initState() {
-    _pageList = [InitPage(), NetworkPage()];
-    super.initState();
+  Future<void> _next() async {
+    if (busy) return;
+    setState(() => busy = true);
+    try {
+      if (index == 0) {
+        final languageNum = ref.read(userSettingProvider).languageNum;
+        await Prefer.setInt('language_num', languageNum);
+        ApiClient.Accept_Language = Languages[languageNum].language;
+        apiClient.httpClient.options.headers[HttpHeaders.acceptLanguageHeader] =
+            ApiClient.Accept_Language;
+        if (mounted) setState(() => index = 1);
+      } else {
+        await Prefer.setBool('guide_enable', false);
+        if (mounted) Leader.pushUntilHome(context);
+      }
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
+    final current = index == 0 ? InitPage() : const NetworkPage();
     return Scaffold(
       body: SafeArea(
         child: Column(
-          children: <Widget>[
+          children: [
             Expanded(
-              child: PageTransitionSwitcher(
-                duration: const Duration(milliseconds: 300),
-                reverse: !isNext,
-                transitionBuilder:
-                    (
-                      Widget child,
-                      Animation<double> animation,
-                      Animation<double> secondaryAnimation,
-                    ) {
-                      return SharedAxisTransition(
-                        child: child,
-                        animation: animation,
-                        secondaryAnimation: secondaryAnimation,
-                        transitionType: SharedAxisTransitionType.horizontal,
-                      );
-                    },
-                child: _pageList[index],
+              child: AnimatedSwitcher(
+                duration: Gallery.motion(context, Gallery.turn),
+                switchInCurve: Gallery.curve,
+                switchOutCurve: Gallery.curve,
+                layoutBuilder: (current, previous) => Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    for (final child in previous)
+                      GalleryGate(active: false, child: child),
+                    if (current != null) current,
+                  ],
+                ),
+                child: current,
               ),
             ),
+            const Divider(),
             Padding(
               padding: const EdgeInsets.symmetric(
-                horizontal: 15.0,
-                vertical: 10,
+                horizontal: Gallery.gutter,
+                vertical: Gallery.gap,
               ),
               child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: <Widget>[
-                  AnimatedOpacity(
-                    duration: Duration(milliseconds: 300),
-                    opacity: index == 0 ? 0 : 1,
-                    child: TextButton(
+                children: [
+                  if (index == 1)
+                    BackButton(
                       onPressed: () {
-                        int backValue = index - 1;
-                        if (backValue == 1 || backValue == 0) {
-                          setState(() {
-                            index = backValue;
-                            isNext = false;
-                          });
-                        }
+                        if (!busy) setState(() => index = 0);
                       },
-                      child: const Text('BACK'),
                     ),
+                  Text(
+                    '${index + 1} / 2',
+                    style: Theme.of(context).textTheme.bodySmall,
                   ),
-                  ElevatedButton(
-                    onPressed: () async {
-                      int nextValue = index + 1;
-                      if (nextValue == 1) {
-                        final languageNum = ref
-                            .read(userSettingProvider)
-                            .languageNum;
-                        await Prefer.setInt('language_num', languageNum);
-                        //有可能用户啥都没选
-                        final languageList = Languages.map((e) => e.language)
-                            .toList();
-                        ApiClient.Accept_Language = languageList[languageNum];
-                        apiClient.httpClient.options.headers[HttpHeaders
-                                .acceptLanguageHeader] =
-                            ApiClient.Accept_Language;
-                        setState(() {
-                          index = nextValue;
-                          isNext = true;
-                        });
-                      } else if (nextValue == 2) {
-                        await Prefer.setBool('guide_enable', false);
-                        Leader.pushUntilHome(context);
-                      }
-                    },
-                    child: const Text('NEXT'),
+                  const Spacer(),
+                  Flexible(
+                    child: FilledButton(
+                      onPressed: busy ? null : _next,
+                      child: Text(
+                        index == 0
+                            ? I18n.of(context).next
+                            : I18n.of(context).complete,
+                        textAlign: TextAlign.center,
+                      ),
+                    ),
                   ),
                 ],
               ),

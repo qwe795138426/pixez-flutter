@@ -14,9 +14,11 @@
  *
  */
 
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
+import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:html/parser.dart';
 import 'package:dio/dio.dart';
 import 'package:freezed_annotation/freezed_annotation.dart';
@@ -28,6 +30,9 @@ import 'package:pixez/network/api_client.dart';
 import 'package:pixez/page/novel/history/novel_history_store.dart';
 import 'package:pixez/page/novel/viewer/image_text.dart';
 import 'package:flutter/widgets.dart';
+import 'package:pixez/store/account_store.dart';
+import 'package:pixez/store/reading_shelf.dart';
+import 'package:pixez/page/novel/viewer/novel_paragraphs.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 part 'novel_store.freezed.dart';
@@ -50,75 +55,135 @@ class NovelStore extends _$NovelStore {
   final NovelViewerPersistProvider _novelViewerPersistProvider =
       NovelViewerPersistProvider();
 
+  int _revision = 0;
+  String? _owner;
+  String? get owner => _owner;
+  NovelPosition? position;
+
   @override
   NovelState build(int id, Novel? novel) {
+    _revision++;
+    _owner = ref.watch(accountStoreProvider.select((s) => s.now?.userId));
+    position = null;
     return NovelState(novel: novel);
   }
 
-  Future<void> bookPosition(double offset) async {
-    LPrinter.d("bookPosition $offset");
-    await _novelViewerPersistProvider.open();
-    await _novelViewerPersistProvider.insert(
-      NovelViewerPersist(novelId: id, offset: offset),
-    );
-    if (!ref.mounted) return;
-    state = state.copyWith(positionBooked: true);
+  // Serialize across provider disposal and immediate reopen, including clears.
+  static Future<void> _writes = Future.value();
+
+  Future<void> bookPosition(double offset, {int? row, double within = 0}) =>
+      _writePosition(NovelPosition(offset, row: row, within: within));
+  Future<void> deleteBookPosition() => _writePosition(null);
+
+  Future<void> _writePosition(NovelPosition? value) {
+    final owner = _owner;
+    if (owner == null || owner.isEmpty) return Future.value();
+    final novelId = id;
+    position = value;
+    return _writes = _writes
+        .then((_) async {
+          await _novelViewerPersistProvider.open();
+          await _novelViewerPersistProvider.savePosition(owner, novelId, value);
+          if (ref.mounted && _owner == owner && position == value) {
+            state = state.copyWith(
+              positionBooked: value != null,
+              bookedOffset: value?.offset ?? 0,
+            );
+          }
+        })
+        .catchError((Object error) {
+          LPrinter.d('Reading position: $error');
+        });
   }
 
-  Future<void> deleteBookPosition() async {
-    LPrinter.d("deleteBookPosition");
-    await _novelViewerPersistProvider.open();
-    await _novelViewerPersistProvider.delete(id);
-    if (!ref.mounted) return;
-    state = state.copyWith(positionBooked: false);
+  // A popped route is still mounted while its exit animation plays. Invalidate
+  // just this fetch (not a newer reader's fetch) as soon as the route closes.
+  VoidCallback startReading([Future<NovelWebResponse?>? preview]) {
+    unawaited(preview == null ? fetch() : _fetch(preview));
+    final revision = _revision;
+    return () {
+      if (revision == _revision) _revision++;
+    };
   }
 
-  Future<void> fetch() async {
+  Future<void> fetch() => _fetch(null);
+
+  Future<void> _fetch(Future<NovelWebResponse?>? preview) async {
+    final revision = ++_revision;
+    bool current() => ref.mounted && revision == _revision;
     state = state.copyWith(errorMessage: null, bookedOffset: 0.0);
     try {
-      final response = await apiClient.webviewNovel(id);
-      if (!ref.mounted) return;
-      final json = parseNovelJsonFromHtml(response.data);
-      if (json == null) {
-        throw FormatException('Unable to parse novel data from Pixiv HTML');
-      }
-      final novelTextResponse = NovelWebResponse.fromJson(jsonDecode(json));
+      await fetchOffset();
+      if (!current()) return;
+      final cached = await preview;
+      if (!current()) return;
+      final novelTextResponse = cached ?? await loadNovelBody(id);
+      if (!current()) return;
       final spans = await compute(buildSpans, novelTextResponse);
-      if (!ref.mounted) return;
+      if (!current()) return;
+      var book = state.novel;
+      if (book == null) {
+        Response detailResponse = await apiClient.getNovelDetail(id);
+        if (!current()) return;
+        book = Novel.fromJson(detailResponse.data['novel']);
+        if (book.id != id) throw const FormatException('Unexpected novel');
+      }
       state = state.copyWith(
+        novel: book,
         novelTextResponse: novelTextResponse,
         spans: spans,
       );
-      if (state.novel == null) {
-        Response detailResponse = await apiClient.getNovelDetail(id);
-        if (!ref.mounted) return;
-        state = state.copyWith(
-          novel: Novel.fromJson(detailResponse.data['novel']),
-        );
-      }
-      ref.read(novelHistoryStoreProvider.notifier).insert(state.novel!);
-      fetchOffset();
+      ref.read(novelHistoryStoreProvider.notifier).insert(book);
     } catch (e) {
-      if (!ref.mounted) return;
-      print(e);
+      if (!current()) return;
       state = state.copyWith(errorMessage: e.toString());
     }
   }
 
   Future<void> fetchOffset() async {
+    final owner = _owner;
+    if (owner == null || owner.isEmpty) return;
+    final revision = _revision;
+    final before = position;
+    NovelPosition? result;
     try {
+      await _writes;
       await _novelViewerPersistProvider.open();
-      final result = await _novelViewerPersistProvider.getNovelPersistById(id);
-      if (!ref.mounted) return;
-      if (result != null) {
-        LPrinter.d("fetchOffset ${result.offset}");
-        state = state.copyWith(
-          positionBooked: true,
-          bookedOffset: result.offset,
-        );
-      }
-    } catch (e) {}
+      result = await _novelViewerPersistProvider.position(owner, id);
+    } catch (_) {
+      // The account shelf can still restore progress if SQLite is unavailable.
+    }
+    if (!ref.mounted ||
+        revision != _revision ||
+        owner != _owner ||
+        before != position)
+      return;
+    if (result == null) {
+      final legacy = ReadingShelf(owner)
+          .read()
+          .where((item) => item.key == (false, id))
+          .firstOrNull;
+      if (legacy != null) result = NovelPosition(legacy.offset);
+    }
+    position = result;
+    state = state.copyWith(
+      positionBooked: result != null,
+      bookedOffset: result?.offset ?? 0,
+    );
   }
+}
+
+Future<NovelWebResponse> loadNovelBody(
+  int id, {
+  CancelToken? cancelToken,
+}) async {
+  final response = await apiClient.webviewNovel(id, cancelToken: cancelToken);
+  if (cancelToken?.isCancelled == true) throw cancelToken!.cancelError!;
+  final json = parseNovelJsonFromHtml(response.data);
+  if (json == null) throw const FormatException('Missing novel data');
+  final body = NovelWebResponse.fromJson(jsonDecode(json));
+  if (body.id != '$id') throw const FormatException('Unexpected novel');
+  return body;
 }
 
 class ComputeSpan {
@@ -129,10 +194,9 @@ class ComputeSpan {
 }
 
 Future<List<NovelSpansData>> buildSpans(NovelWebResponse webResponse) {
-  return Future.delayed(Duration(milliseconds: 100), () {
-    NovelSpansGenerator novelSpansGenerator = NovelSpansGenerator();
-    return novelSpansGenerator.buildSpans(webResponse);
-  });
+  return Future.value(
+    novelParagraphs(NovelSpansGenerator().buildSpans(webResponse)),
+  );
 }
 
 String? parseNovelJsonFromHtml(String html) {

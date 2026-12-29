@@ -1,4 +1,8 @@
 {
+  "galleryReadingShelf": "Продолжить чтение",
+  "galleryEnterFullscreen": "На весь экран",
+  "galleryExitFullscreen": "Выйти из полноэкранного режима",
+  "galleryLatestRanking": "Актуальный рейтинг",
   "about": "О приложении",
   "about_picture": "Связанные иллюстрации",
   "account_change": "Сменить аккаунт",

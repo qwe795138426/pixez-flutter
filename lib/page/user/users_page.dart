@@ -14,27 +14,20 @@
  *
  */
 
-import 'dart:io';
-
 import 'package:bot_toast/bot_toast.dart';
-import 'package:cached_network_image/cached_network_image.dart';
-import 'package:dio/dio.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:pixez/component/common_back_area.dart';
 import 'package:pixez/component/null_hero.dart';
 import 'package:pixez/component/painter_avatar.dart';
-import 'package:pixez/component/pixiv_image.dart';
-import 'package:pixez/document_plugin.dart';
-import 'package:pixez/er/hoster.dart';
-import 'package:pixez/er/pixiv_image_source.dart';
+import 'package:pixez/page/user/profile_image.dart';
 import 'package:pixez/i18n.dart';
 import 'package:pixez/utils/haptic_util.dart';
-import 'package:pixez/models/illust.dart';
 import 'package:pixez/network/api_client.dart';
-import 'package:pixez/page/follow/follow_list.dart';
+import 'package:pixez/component/content_feedback.dart';
+import 'package:pixez/page/user/profile_summary.dart';
+import 'package:pixez/store/account_store.dart';
 import 'package:pixez/page/novel/user/novel_users_page.dart';
 import 'package:pixez/page/painter/painter_list.dart';
 import 'package:pixez/page/picture/user_follow_button.dart';
@@ -46,7 +39,6 @@ import 'package:pixez/page/user/user_store.dart';
 import 'package:pixez/page/user/works/works_page.dart';
 import 'package:pixez/store/mute_store.dart';
 import 'package:pixez/store/save_store.dart';
-import 'package:pixez/store/user_setting.dart';
 import 'package:share_plus/share_plus.dart';
 
 /*
@@ -72,10 +64,9 @@ class _UsersPageState extends ConsumerState<UsersPage>
   late ScrollController _scrollController;
   bool backToTopVisible = false;
 
-  /// Stable per-page keys for the work / bookmark feed providers owned by the
-  /// nested [WorksPage] and [BookMarkNestedPage] tabs.
+  /// Stable key for the nested [WorksPage] feed.
   late final String _workStoreTag = '${identityHashCode(this)}_work';
-  late final String _bookmarkStoreTag = '${identityHashCode(this)}_bookmark';
+  bool get _own => ref.read(accountStoreProvider).now?.userId == '${widget.id}';
 
   String _userWorkType = 'illust';
 
@@ -117,6 +108,14 @@ class _UsersPageState extends ConsumerState<UsersPage>
 
   @override
   Widget build(BuildContext context) {
+    ref.listen(accountStoreProvider.select((s) => s.now?.userId), (old, now) {
+      if (old != now) {
+        Future.microtask(() {
+          if (mounted) ref.read(_userStoreProvider.notifier).firstFetch();
+        });
+      }
+    });
+    ref.watch(accountStoreProvider.select((s) => s.now?.userId));
     userState = ref.watch(_userStoreProvider);
     final banUserIds = ref.watch(
       muteStoreProvider.select((state) => state.banUserIds),
@@ -155,41 +154,11 @@ class _UsersPageState extends ConsumerState<UsersPage>
     }
 
     if (userState.errorMessage != null && userState.user == null) {
-      if (userState.errorMessage!.contains("404")) {
-        return Scaffold(
-          appBar: AppBar(),
-          body: Container(child: Center(child: Text('404 not found'))),
-        );
-      }
       return Scaffold(
         appBar: AppBar(),
-        body: Container(
-          child: Center(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.center,
-              mainAxisAlignment: MainAxisAlignment.center,
-              mainAxisSize: MainAxisSize.max,
-              children: <Widget>[
-                Padding(
-                  padding: const EdgeInsets.all(8.0),
-                  child: Text(
-                    'Http error\n${userState.errorMessage}',
-                    maxLines: 5,
-                  ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.all(8.0),
-                  child: MaterialButton(
-                    color: Theme.of(context).colorScheme.primary,
-                    onPressed: () {
-                      ref.read(_userStoreProvider.notifier).firstFetch();
-                    },
-                    child: Text(I18n.of(context).refresh),
-                  ),
-                ),
-              ],
-            ),
-          ),
+        body: ContentFeedback(
+          message: userState.errorMessage == '404' ? '未找到该用户' : null,
+          onRetry: () => ref.read(_userStoreProvider.notifier).firstFetch(),
         ),
       );
     }
@@ -227,11 +196,7 @@ class _UsersPageState extends ConsumerState<UsersPage>
                   });
                 },
               ),
-              BookMarkNestedPage(
-                id: widget.id,
-                storeTag: _bookmarkStoreTag,
-                portal: "Book",
-              ),
+              BookmarkPage(id: widget.id, isNested: true),
               UserDetailPage(
                 key: PageStorageKey('Tab2'),
                 userDetail: userState.userDetail,
@@ -257,16 +222,31 @@ class _UsersPageState extends ConsumerState<UsersPage>
           elevation: 0.0,
           forceElevated: innerBoxIsScrolled ?? false,
           expandedHeight:
-              userState.userDetail?.profile.background_image_url != null
-              ? MediaQuery.of(context).size.width / 2 +
-                    205 -
-                    MediaQuery.of(context).padding.top
-              : 300,
+              (userState.userDetail?.profile.background_image_url != null
+                  ? MediaQuery.sizeOf(context).width / 2 + 255
+                  : 350) +
+              MediaQuery.textScalerOf(context).scale(48) -
+              48,
           leading: CommonBackArea(),
           actions: <Widget>[
+            IconButton(
+              tooltip: '打开收藏',
+              icon: const Icon(Icons.bookmarks_outlined),
+              onPressed: () => _tabController.animateTo(1),
+            ),
+            IconButton(
+              tooltip: '切换到小说主页',
+              icon: const Icon(Icons.auto_stories_outlined),
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) => NovelUsersPage(id: widget.id),
+                ),
+              ),
+            ),
             Builder(
               builder: (context) {
                 return IconButton(
+                  tooltip: I18n.of(context).share,
                   icon: Icon(Icons.share),
                   onPressed: () {
                     final box = context.findRenderObject() as RenderBox?;
@@ -374,63 +354,9 @@ class _UsersPageState extends ConsumerState<UsersPage>
           : MediaQuery.of(context).padding.top + 160,
       child: userState.userDetail != null
           ? userState.userDetail!.profile.background_image_url != null
-                ? InkWell(
-                    onLongPress: () {
-                      showDialog(
-                        context: context,
-                        builder: (context) {
-                          return AlertDialog(
-                            title: Text(I18n.of(context).save),
-                            content: ClipRRect(
-                              borderRadius: BorderRadius.circular(12),
-                              child: CachedNetworkImage(
-                                imageUrl: userState
-                                    .userDetail!
-                                    .profile
-                                    .background_image_url!,
-                                fit: BoxFit.cover,
-                                cacheManager: pixivCacheManager,
-                                httpHeaders: Hoster.header(
-                                  url: userState
-                                      .userDetail!
-                                      .profile
-                                      .background_image_url,
-                                ),
-                              ),
-                            ),
-                            actions: [
-                              TextButton(
-                                onPressed: () async {
-                                  Navigator.of(context).pop();
-                                },
-                                child: Text(I18n.of(context).cancel),
-                              ),
-                              TextButton(
-                                onPressed: () async {
-                                  Navigator.of(context).pop();
-                                  await _saveUserBg(
-                                    userState
-                                        .userDetail!
-                                        .profile
-                                        .background_image_url!,
-                                  );
-                                },
-                                child: Text(I18n.of(context).ok),
-                              ),
-                            ],
-                          );
-                        },
-                      );
-                    },
-                    child: CachedNetworkImage(
-                      imageUrl:
-                          userState.userDetail!.profile.background_image_url!,
-                      fit: BoxFit.fitWidth,
-                      cacheManager: pixivCacheManager,
-                      httpHeaders: Hoster.header(
-                        url: userState.userDetail!.profile.background_image_url,
-                      ),
-                    ),
+                ? ProfileBackground(
+                    url: userState.userDetail!.profile.background_image_url!,
+                    userId: widget.id,
                   )
                 : Container(color: Theme.of(context).colorScheme.secondary)
           : Container(),
@@ -529,20 +455,22 @@ class _UsersPageState extends ConsumerState<UsersPage>
       },
       itemBuilder: (context) {
         return [
-          if (!userState.isFollow)
+          if (!_own && !userState.isFollow)
             PopupMenuItem<int>(
               value: 0,
               child: Text(I18n.of(context).quietly_follow),
             ),
-          PopupMenuItem<int>(
-            value: 1,
-            child: Text(I18n.of(context).block_user),
-          ),
+          if (!_own)
+            PopupMenuItem<int>(
+              value: 1,
+              child: Text(I18n.of(context).block_user),
+            ),
           PopupMenuItem<int>(
             value: 2,
             child: Text(I18n.of(context).copymessage),
           ),
-          PopupMenuItem<int>(value: 3, child: Text(I18n.of(context).report)),
+          if (!_own)
+            PopupMenuItem<int>(value: 3, child: Text(I18n.of(context).report)),
           PopupMenuItem<int>(
             value: 4,
             child: Text(I18n.of(context).novel_page),
@@ -566,6 +494,8 @@ class _UsersPageState extends ConsumerState<UsersPage>
           children: <Widget>[
             Text(
               userState.user?.name ?? "",
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
               style: Theme.of(context).textTheme.titleLarge,
             ),
             Text(
@@ -589,33 +519,17 @@ class _UsersPageState extends ConsumerState<UsersPage>
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            NullHero(
-              tag: userState.user?.name ?? "" + widget.heroTag.toString(),
-              child: Text(
-                userState.user?.name ?? "",
-                style: Theme.of(context).textTheme.titleLarge,
-              ),
-            ),
-            InkWell(
-              onTap: () {
-                Navigator.of(context).push(
+            if (userState.userDetail case final detail?)
+              ProfileSummary(
+                detail: detail,
+                novel: false,
+                onBookmarks: () => _tabController.animateTo(1),
+                onSwitch: () => Navigator.of(context).push(
                   MaterialPageRoute(
-                    builder: (BuildContext context) {
-                      return Scaffold(
-                        appBar: AppBar(title: Text(I18n.of(context).followed)),
-                        body: FollowList(id: widget.id),
-                      );
-                    },
+                    builder: (_) => NovelUsersPage(id: widget.id),
                   ),
-                );
-              },
-              child: Text(
-                userState.userDetail == null
-                    ? ""
-                    : '${userState.userDetail!.profile.total_follow_users} ${I18n.of(context).follow}',
-                style: Theme.of(context).textTheme.bodySmall,
+                ),
               ),
-            ),
           ],
         ),
       ),
@@ -680,42 +594,11 @@ class _UsersPageState extends ConsumerState<UsersPage>
               child: PainterAvatar(
                 url: userState.user!.profileImageUrls.medium,
                 size: Size(80, 80),
-                onTap: () {
-                  showDialog(
-                    context: context,
-                    builder: (context) {
-                      return AlertDialog(
-                        title: Text(I18n.of(context).save_painter_avatar),
-                        content: ClipRRect(
-                          borderRadius: BorderRadius.circular(12),
-                          child: CachedNetworkImage(
-                            imageUrl: userState.user!.profileImageUrls.medium,
-                            fit: BoxFit.cover,
-                            cacheManager: pixivCacheManager,
-                            httpHeaders: Hoster.header(
-                              url: userState.user!.profileImageUrls.medium,
-                            ),
-                          ),
-                        ),
-                        actions: [
-                          TextButton(
-                            onPressed: () async {
-                              Navigator.of(context).pop();
-                            },
-                            child: Text(I18n.of(context).cancel),
-                          ),
-                          TextButton(
-                            onPressed: () async {
-                              Navigator.of(context).pop();
-                              await _saveUserC();
-                            },
-                            child: Text(I18n.of(context).ok),
-                          ),
-                        ],
-                      );
-                    },
-                  );
-                },
+                onTap: () => previewAvatar(
+                  context,
+                  userState.user!,
+                  ref.read(saveStoreProvider),
+                ),
                 id: userState.user!.id,
               ),
             ),
@@ -730,122 +613,27 @@ class _UsersPageState extends ConsumerState<UsersPage>
                   )
                 : Padding(
                     padding: const EdgeInsets.only(right: 16.0, bottom: 4.0),
-                    child: UserFollowButton(
-                      id: widget.id,
-                      followed: userState.isFollow,
-                      onPressed: () async {
-                        await ref
-                            .read(_userStoreProvider.notifier)
-                            .follow(needPrivate: false);
-                      },
-                      onConfirm: (follow, restrict) {
-                        ref
-                            .read(_userStoreProvider.notifier)
-                            .followWithRestrict(follow, restrict);
-                      },
-                    ),
+                    child: _own
+                        ? const ContinueReadingButton()
+                        : UserFollowButton(
+                            id: widget.id,
+                            followed: userState.isFollow,
+                            onPressed: () async {
+                              await ref
+                                  .read(_userStoreProvider.notifier)
+                                  .follow(needPrivate: false);
+                            },
+                            onConfirm: (follow, restrict) {
+                              ref
+                                  .read(_userStoreProvider.notifier)
+                                  .followWithRestrict(follow, restrict);
+                            },
+                          ),
                   ),
           ),
         ],
       ),
     );
-  }
-
-  _saveUserBg(String url) async {
-    try {
-      final userSetting = ref.read(userSettingProvider);
-      final sourceUrl = PixivImageSource.resolve(
-        url,
-        networkMode: userSetting.networkMode,
-        pictureSource: userSetting.pictureSource,
-      );
-      final result = await pixivCacheManager!.downloadFile(
-        sourceUrl,
-        authHeaders: {'referer': 'https://app-api.pixiv.net/'},
-      );
-      final bytes = await result.file.readAsBytes();
-      await DocumentPlugin.save(bytes, "${widget.id}_bg.jpg");
-      BotToast.showText(text: I18n.of(context).saved);
-    } catch (e) {
-      print(e);
-    }
-  }
-
-  Future _saveUserC() async {
-    var url = userState.userDetail!.user.profileImageUrls.medium;
-    String meme = url.split(".").last;
-    if (meme.isEmpty) meme = "jpg";
-    var replaceAll = userState.userDetail!.user.name
-        .replaceAll("/", "")
-        .replaceAll("\\", "")
-        .replaceAll(":", "")
-        .replaceAll("*", "")
-        .replaceAll("?", "")
-        .replaceAll(">", "")
-        .replaceAll("|", "")
-        .replaceAll("<", "");
-    String fileName = "${replaceAll}_${userState.userDetail!.user.id}.${meme}";
-    try {
-      String tempFile = (await getTemporaryDirectory()).path + "/$fileName";
-      final dio = Dio(BaseOptions(headers: Hoster.header(url: url)));
-      final userSetting = ref.read(userSettingProvider);
-      if (userSetting.networkMode.usesAppTransport) {
-        dio.httpClientAdapter = await ApiClient.createCompatibleClient();
-      }
-      final sourceUrl = PixivImageSource.resolve(
-        url,
-        networkMode: userSetting.networkMode,
-        pictureSource: userSetting.pictureSource,
-      );
-      await dio.download(sourceUrl, tempFile, deleteOnError: true);
-      File file = File(tempFile);
-      if (file.existsSync()) {
-        await ref
-            .read(saveStoreProvider)
-            .saveToGallery(
-              file.readAsBytesSync(),
-              Illusts(
-                user: User(
-                  id: userState.userDetail!.user.id,
-                  name: replaceAll,
-                  profileImageUrls: userState.userDetail!.user.profileImageUrls,
-                  isFollowed: userState.userDetail!.user.isFollowed,
-                  account: userState.userDetail!.user.account,
-                  comment: userState.userDetail!.user.comment,
-                ),
-                metaPages: [],
-                type: '',
-                width: 0,
-                series: null,
-                totalComments: 0,
-                totalBookmarks: 0,
-                visible: false,
-                isMuted: false,
-                sanityLevel: 0,
-                tags: [],
-                caption: '',
-                pageCount: 0,
-                metaSinglePage: MetaSinglePage(originalImageUrl: ''),
-                tools: [],
-                height: 0,
-                restrict: 0,
-                createDate: '',
-                id: 0,
-                xRestrict: 0,
-                imageUrls: ImageUrls(squareMedium: '', medium: '', large: ''),
-                title: '',
-                isBookmarked: false,
-                totalView: 0,
-                illustAIType: 1,
-              ),
-              fileName,
-            );
-        BotToast.showText(text: I18n.of(context).complete);
-      } else
-        BotToast.showText(text: I18n.of(context).failed);
-    } catch (e) {
-      print(e);
-    }
   }
 }
 

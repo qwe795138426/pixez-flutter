@@ -3,6 +3,7 @@ on:
   push:
     branches:
       - ci/pixez-android-unsigned
+      - ci/pixez-personal27
   workflow_dispatch:
 
 permissions:
@@ -14,7 +15,11 @@ concurrency:
 
 jobs:
   build:
-    if: github.repository == 'qwe795138426/pixez-flutter' && github.ref == 'refs/heads/ci/pixez-android-unsigned'
+    if: >-
+      github.repository == 'qwe795138426/pixez-flutter' &&
+      (github.ref == 'refs/heads/ci/pixez-android-unsigned' ||
+       (github.event_name == 'push' && !github.event.deleted &&
+        github.ref == 'refs/heads/ci/pixez-personal27'))
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -81,41 +86,59 @@ jobs:
           sdk="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
           aapt="$sdk/build-tools/$ANDROID_BUILD_TOOLS/aapt"
           apksigner="$sdk/build-tools/$ANDROID_BUILD_TOOLS/apksigner"
-          test -x "$aapt" && test -x "$apksigner"
+          zipalign="$sdk/build-tools/$ANDROID_BUILD_TOOLS/zipalign"
+          test -x "$aapt"
+          test -x "$apksigner"
+          test -x "$zipalign"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           mkdir dist
-          printf 'commit=%s\nworkflow_run=%s\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" > dist/BUILD_INFO.txt
+          printf 'commit=%s\nworkflow_run=%s\nattempt=%s\nref=%s\n' \
+            "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_REF" > dist/BUILD_INFO.txt
           flutter --version >> dist/BUILD_INFO.txt
           for abi in armeabi-v7a arm64-v8a x86_64; do
             apk="build/app/outputs/flutter-apk/app-$abi-release.apk"
             test -s "$apk"
-            "$aapt" dump badging "$apk" > "$RUNNER_TEMP/pixez-$abi-badging.txt"
-            grep -q "^package: name='com.perol.pixez'" "$RUNNER_TEMP/pixez-$abi-badging.txt"
-            grep -q "versionCode='[1-9][0-9]*'" "$RUNNER_TEMP/pixez-$abi-badging.txt"
-            if "$apksigner" verify "$apk"; then
+            badging="$RUNNER_TEMP/pixez-$abi-badging.txt"
+            "$aapt" dump badging "$apk" > "$badging"
+            grep -Fxq "native-code: '$abi'" "$badging"
+            case "$GITHUB_REF" in
+              refs/heads/ci/pixez-personal27)
+                grep -Eq "^package: name='com[.]perol[.]pixez' versionCode='10010178' versionName='0[.]9[.]115 Personal 27'( |$)" "$badging" ;;
+              refs/heads/ci/pixez-android-unsigned)
+                grep -Eq "^package: name='com[.]perol[.]pixez' versionCode='[1-9][0-9]*'" "$badging" ;;
+              *) exit 1 ;;
+            esac
+            "$zipalign" -c -P 16 4 "$apk"
+            if "$apksigner" verify "$apk" > "$RUNNER_TEMP/verify-$abi.txt" 2>&1; then
               echo "Unexpected signed release: $apk" >&2
               exit 1
+            else
+              # Only a verification failure is expected, not a missing/crashed tool.
+              test "$?" -eq 1
+              grep -Fxq 'DOES NOT VERIFY' "$RUNNER_TEMP/verify-$abi.txt"
             fi
-            python3 - "$apk" "$abi" <<'PY'
+            python3 -I - "$apk" "$abi" <<'PY'
           import sys
           import zipfile
           apk, abi = sys.argv[1:]
           with zipfile.ZipFile(apk) as z:
               names = set(z.namelist())
+              assert len(names) == len(z.namelist()), "duplicate APK ZIP entry"
               assert z.testzip() is None, "invalid APK ZIP"
               assert {f"lib/{abi}/libapp.so", f"lib/{abi}/libflutter.so"} <= names, "wrong native ABI"
               other = {name.split("/")[1] for name in names if name.startswith("lib/") and name.endswith(".so")}
               assert other == {abi}, f"unexpected ABI(s): {other}"
-              assert not any(name.upper().startswith("META-INF/") and name.upper().endswith((".RSA", ".DSA", ".EC")) for name in names), "signed JAR entry"
+              assert not any(name.upper().startswith("META-INF/") and name.upper().endswith((".RSA", ".DSA", ".EC", ".SF")) for name in names), "signed JAR entry"
           # APK Signature Scheme v2/v3 stores the magic before the ZIP central directory.
           with open(apk, "rb") as f, zipfile.ZipFile(apk) as z:
               f.seek(z.start_dir - 16)
               assert f.read(16) != b"APK Sig Block 42", "unexpected APK signature block"
           PY
             cp "$apk" "dist/pixez-$abi-unsigned.apk"
-            head -n 1 "$RUNNER_TEMP/pixez-$abi-badging.txt" >> dist/BUILD_INFO.txt
+            printf 'abi=%s\n' "$abi" >> dist/BUILD_INFO.txt
+            grep '^package: ' "$badging" >> dist/BUILD_INFO.txt
           done
-          (cd dist && sha256sum *.apk BUILD_INFO.txt > SHA256SUMS)
+          (cd dist && sha256sum *.apk BUILD_INFO.txt > SHA256SUMS && sha256sum -c SHA256SUMS)
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:

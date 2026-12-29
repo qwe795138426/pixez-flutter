@@ -174,8 +174,8 @@ class LightingStore extends _$LightingStore {
         nextUrl = recommend.nextUrl;
         var map = recommend.illusts;
         if (portal == "new") {
-          final iterable = state.iStores.map((element) => element.id);
-          map = map.where((element) => !iterable.contains(element.id)).toList();
+          final seen = state.iStores.map((element) => element.id).toSet();
+          map = map.where((element) => seen.add(element.id)).toList();
         }
         state = state.copyWith(iStores: [...state.iStores, ...map]);
         easyRefreshController?.finishLoad(IndicatorResult.success);

@@ -14,7 +14,7 @@
  *
  */
 
-import 'dart:io';
+import 'package:flutter/foundation.dart';
 
 class Constants {
   static const String no_h = 'assets/images/h_long.jpg';
@@ -27,5 +27,9 @@ class Constants {
   static String? code_verifier = null;
 
   /// 为true表示使用FluentUI 否则为false,不应作为Desktop的判断
-  static final bool isFluent = Platform.isWindows || Platform.isLinux;
+  // UI selection follows Flutter's target platform, not the test runner's OS.
+  // Native defaults remain Windows/Linux = Fluent; Android/iOS = Material.
+  static bool get isFluent =>
+      defaultTargetPlatform == TargetPlatform.windows ||
+      defaultTargetPlatform == TargetPlatform.linux;
 }

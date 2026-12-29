@@ -4,6 +4,7 @@ on:
   push:
     branches-ignore:
       - ci/pixez-android-unsigned
+      - ci/pixez-personal27
     tags:
       - "**"
   pull_request:

@@ -17,6 +17,7 @@
 import 'package:easy_refresh/easy_refresh.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:pixez/component/content_feedback.dart';
 import 'package:pixez/component/pixez_default_header.dart';
 import 'package:pixez/component/pixiv_image.dart';
 import 'package:pixez/models/novel_recom_response.dart';
@@ -41,6 +42,7 @@ class NovelUserWorkPage extends ConsumerStatefulWidget {
 }
 
 class _NovelUserWorkPageState extends ConsumerState<NovelUserWorkPage> {
+  bool _loading = true;
   late EasyRefreshController _easyRefreshController;
 
   @override
@@ -50,13 +52,15 @@ class _NovelUserWorkPageState extends ConsumerState<NovelUserWorkPage> {
       controlFinishRefresh: true,
     );
     super.initState();
-    Future.microtask(() {
-      ref
+    Future.microtask(() async {
+      if (!mounted) return;
+      await ref
           .read(novelLightingStoreProvider(widget.tag).notifier)
           .bind(
             () => apiClient.getUserNovels(widget.id),
             controller: _easyRefreshController,
           );
+      if (mounted) setState(() => _loading = false);
     });
   }
 
@@ -117,6 +121,26 @@ class _NovelUserWorkPageState extends ConsumerState<NovelUserWorkPage> {
                               ),
                         ),
                   const HeaderLocator.sliver(),
+                  if (state.errorMessage != null)
+                    SliverToBoxAdapter(
+                      child: ContentFeedback(
+                        onRetry: () async {
+                          setState(() => _loading = true);
+                          await ref
+                              .read(
+                                novelLightingStoreProvider(widget.tag).notifier,
+                              )
+                              .fetch();
+                          if (mounted) setState(() => _loading = false);
+                        },
+                      ),
+                    )
+                  else if (novels.isEmpty)
+                    SliverToBoxAdapter(
+                      child: _loading
+                          ? const Center(child: CircularProgressIndicator())
+                          : const ContentFeedback(message: '暂无可显示的作品'),
+                    ),
                   _buildListBody(novels),
                   const FooterLocator.sliver(),
                 ],

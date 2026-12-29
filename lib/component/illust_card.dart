@@ -19,9 +19,10 @@ import 'dart:io';
 import 'package:bot_toast/bot_toast.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:pixez/component/null_hero.dart';
+
 import 'package:pixez/component/pixiv_image.dart';
 import 'package:pixez/component/star_icon.dart';
+import 'package:pixez/component/gallery.dart';
 import 'package:pixez/constants.dart';
 import 'package:pixez/er/illust_cacher.dart';
 import 'package:pixez/er/lprinter.dart';
@@ -60,6 +61,7 @@ class IllustCard extends ConsumerStatefulWidget {
 
 class _IllustCardState extends ConsumerState<IllustCard> {
   late String tag;
+  bool _pressed = false;
 
   IllustStoreProvider get _illustStoreProvider =>
       illustStoreProvider(widget.illusts.id, widget.illusts);
@@ -73,25 +75,10 @@ class _IllustCardState extends ConsumerState<IllustCard> {
   @override
   Widget build(BuildContext context) {
     final userSetting = ref.watch(userSettingProvider);
-    if (userSetting.hIsNotAllow)
-      for (int i = 0; i < widget.illusts.tags.length; i++) {
-        if (widget.illusts.tags[i].name.startsWith('R-18')) {
-          return InkWell(
-            onTap: () => _buildTap(context),
-            onLongPress: () => _onLongPressSave(),
-            child: Card(
-              margin: EdgeInsets.all(8.0),
-              elevation: 8.0,
-              clipBehavior: Clip.antiAlias,
-              shape: const RoundedRectangleBorder(
-                borderRadius: BorderRadius.all(Radius.circular(8.0)),
-              ),
-              child: Image.asset(Constants.no_h),
-            ),
-          );
-        }
-      }
-    return _buildInkWell(context, userSetting);
+    final obscured =
+        userSetting.hIsNotAllow &&
+        widget.illusts.tags.any((t) => t.name.startsWith('R-18'));
+    return _tile(context, userSetting, obscured: obscured);
   }
 
   _onLongPressSave() async {
@@ -121,7 +108,7 @@ class _IllustCardState extends ConsumerState<IllustCard> {
           );
         },
       );
-      if (!result) {
+      if (result != true || !mounted) {
         return;
       }
     }
@@ -133,38 +120,10 @@ class _IllustCardState extends ConsumerState<IllustCard> {
           .star(
             restrict: userSetting.defaultPrivateLike ? "private" : "public",
           );
-      if (success && userSetting.followAfterStar) {
+      if (mounted && success && userSetting.followAfterStar) {
         await ref.read(_illustStoreProvider.notifier).followAfterStar();
       }
     }
-  }
-
-  Future _buildTap(BuildContext context) {
-    return Navigator.of(context, rootNavigator: true).push(
-      MaterialPageRoute(
-        builder: (_) {
-          return PictureListPage(
-            illustsList: widget.illustsList!,
-            illusts: widget.illusts,
-            lightingStoreTag: widget.lightingStoreTag,
-            heroString: tag,
-          );
-        },
-      ),
-    );
-  }
-
-  Widget cardText() {
-    if (widget.illusts.type != "illust") {
-      return Text(widget.illusts.type, style: TextStyle(color: Colors.white));
-    }
-    if (widget.illusts.metaPages.isNotEmpty) {
-      return Text(
-        widget.illusts.metaPages.length.toString(),
-        style: TextStyle(color: Colors.white),
-      );
-    }
-    return Text('');
   }
 
   Widget _buildPic(String tag, bool tooLong, UserSettingState userSetting) {
@@ -173,127 +132,148 @@ class _IllustCardState extends ConsumerState<IllustCard> {
       1 => widget.illusts.imageUrls.large,
       2 =>
         widget.illusts.metaSinglePage?.originalImageUrl ??
-            widget.illusts.metaPages[0].imageUrls!.original,
+            widget.illusts.metaPages.firstOrNull?.imageUrls?.original ??
+            widget.illusts.imageUrls.large,
       _ => widget.illusts.imageUrls.medium,
     };
     final quality = IllustQualityExtension.fromValue(
       userSetting.feedPreviewQuality,
     );
-    return tooLong
-        ? NullHero(
-            tag: tag,
-            child: PixivImage(
-              widget.illusts.imageUrls.squareMedium,
-              fit: BoxFit.fitWidth,
-            ),
-          )
-        : NullHero(
-            tag: tag,
-            child: PixivImage(
-              url,
-              fit: BoxFit.fitWidth,
-              cacheHeaderData: PixEzCacheHeaderData(key: tag, quality: quality),
-            ),
-          );
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final pixels =
+            (constraints.maxWidth * MediaQuery.devicePixelRatioOf(context))
+                .ceil();
+        return Hero(
+          tag: tag,
+          createRectTween: (begin, end) => RectTween(begin: begin, end: end),
+          flightShuttleBuilder: (_, _, direction, from, to) {
+            final thumbnail = direction == HeroFlightDirection.push ? from : to;
+            return (thumbnail.widget as Hero).child;
+          },
+          child: PixivImage(
+            tooLong ? widget.illusts.imageUrls.squareMedium : url,
+            fit: BoxFit.fitWidth,
+            fade: false,
+            placeWidget: const SizedBox.expand(),
+            decodeWidth: pixels > 0 ? ((pixels + 63) ~/ 64) * 64 : null,
+            cacheHeaderData: tooLong
+                ? null
+                : PixEzCacheHeaderData(key: tag, quality: quality),
+          ),
+        );
+      },
+    );
   }
 
-  Widget _buildInkWell(BuildContext context, UserSettingState userSetting) {
-    var tooLong =
-        widget.illusts.height.toDouble() / widget.illusts.width.toDouble() > 3;
-    var radio = (tooLong)
+  Widget _tile(
+    BuildContext context,
+    UserSettingState settings, {
+    required bool obscured,
+  }) {
+    final art = widget.illusts;
+    final tooLong = art.height > art.width * 3;
+    final ratio = tooLong || art.width <= 0 || art.height <= 0
         ? 1.0
-        : widget.illusts.width.toDouble() / widget.illusts.height.toDouble();
-    return Card(
-      margin: EdgeInsets.all(8.0),
-      clipBehavior: Clip.antiAlias,
-      color: Theme.of(context).colorScheme.surface,
-      child: _buildAnimationWraper(
-        context,
-        Column(
-          children: <Widget>[
-            AspectRatio(
-              aspectRatio: radio,
-              child: Stack(
-                children: [
-                  Positioned.fill(child: _buildPic(tag, tooLong, userSetting)),
-                  Positioned(
-                    top: 5.0,
-                    right: 5.0,
-                    child: Row(
-                      children: [
-                        if (userSetting.feedAIBadge &&
-                            widget.illusts.illustAIType == 2)
-                          _buildAIBadge(),
-                        _buildVisibility(),
-                      ],
-                    ),
-                  ),
-                  // Positioned(
-                  //   top: 0,
-                  //   left: 0,
-                  //   child: CustomPaint(
-                  //     size: Size(36, 36),
-                  //     painter: TrianglePainter(),
-                  //   ),
-                  // ),
-                ],
+        : art.width / art.height;
+    final badges = [
+      if (settings.feedAIBadge && art.illustAIType == 2) 'AI',
+      if (art.type != 'illust') art.type,
+      if (art.pageCount > 1 || art.metaPages.isNotEmpty)
+        '×${art.pageCount > 1 ? art.pageCount : art.metaPages.length}',
+    ];
+    return Padding(
+      padding: const EdgeInsets.all(4),
+      child: Material(
+        color: Theme.of(context).colorScheme.surfaceContainer,
+        borderRadius: Gallery.radius,
+        clipBehavior: Clip.antiAlias,
+        child: AspectRatio(
+          aspectRatio: ratio,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              Semantics(
+                button: true,
+                label: '${art.title}, ${art.user.name}',
+                child: InkWell(
+                  onTap: () => _buildInkTap(context, tag),
+                  onLongPress: _buildLongPressToSaveHint,
+                  onHighlightChanged: (v) => setState(() => _pressed = v),
+                  // Keep a failed PixivImage's own Retry button above the tile gesture.
+                  child: obscured
+                      ? Image.asset(Constants.no_h, fit: BoxFit.cover)
+                      : _buildPic(tag, tooLong, settings),
+                ),
               ),
-            ),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                _buildBottom(context),
-                if (widget.illusts.series != null) ...[
-                  GestureDetector(
-                    onTap: () {
-                      Navigator.of(context).push(
-                        MaterialPageRoute(
-                          builder: (_) =>
-                              IllustSeriesPage(id: widget.illusts.series!.id),
+              IgnorePointer(
+                child: AnimatedOpacity(
+                  opacity: _pressed ? 1 : 0,
+                  duration: Gallery.motion(context, Gallery.controls),
+                  child: const ColoredBox(color: Color(0x14000000)),
+                ),
+              ),
+              if (!obscured && badges.isNotEmpty)
+                PositionedDirectional(
+                  top: 6,
+                  start: 6,
+                  end: 6,
+                  child: IgnorePointer(
+                    child: Align(
+                      alignment: AlignmentDirectional.topEnd,
+                      child: DecoratedBox(
+                        decoration: const BoxDecoration(
+                          color: Colors.black54,
+                          borderRadius: BorderRadius.all(Radius.circular(6)),
                         ),
-                      );
-                    },
-                    behavior: HitTestBehavior.opaque,
-                    child: Container(
-                      margin: EdgeInsets.only(left: 8, bottom: 4),
-                      alignment: Alignment.centerLeft,
-                      child: Text(
-                        '${widget.illusts.series?.title ?? ''}',
-                        style: Theme.of(context).textTheme.bodySmall,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 2,
+                          ),
+                          child: Text(
+                            badges.join(' · '),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.labelSmall
+                                ?.copyWith(color: Colors.white),
+                          ),
+                        ),
                       ),
                     ),
                   ),
-                ],
-              ],
-            ),
-          ],
+                ),
+              if (!obscured)
+                PositionedDirectional(
+                  bottom: 0,
+                  end: 0,
+                  child: _buildStar(context),
+                ),
+              if (art.series case final series? when !obscured)
+                PositionedDirectional(
+                  bottom: 0,
+                  start: 0,
+                  child: IconButton(
+                    tooltip: series.title,
+                    icon: const Icon(
+                      Icons.collections_bookmark_outlined,
+                      size: 18,
+                    ),
+                    style: IconButton.styleFrom(
+                      backgroundColor: Theme.of(context).colorScheme.surface
+                          .withValues(alpha: .94),
+                    ),
+                    onPressed: () => Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => IllustSeriesPage(id: series.id),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
         ),
       ),
-    );
-  }
-
-  Widget _buildAIBadge() {
-    return Container(
-      decoration: BoxDecoration(
-        color: Colors.black26,
-        borderRadius: BorderRadius.all(Radius.circular(4.0)),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 0.0, horizontal: 4.0),
-        child: Text("AI", style: TextStyle(color: Colors.white)),
-      ),
-    );
-  }
-
-  Widget _buildAnimationWraper(BuildContext context, Widget child) {
-    return InkWell(
-      onLongPress: () {
-        _buildLongPressToSaveHint();
-      },
-      onTap: () {
-        _buildInkTap(context, tag);
-      },
-      child: child,
     );
   }
 
@@ -321,7 +301,7 @@ class _IllustCardState extends ConsumerState<IllustCard> {
         );
       }
     }
-    _onLongPressSave();
+    if (mounted) _onLongPressSave();
   }
 
   Future<void> _buildInkTap(BuildContext context, String heroTag) async {
@@ -347,72 +327,56 @@ class _IllustCardState extends ConsumerState<IllustCard> {
     );
   }
 
-  Widget _buildBottom(BuildContext context) {
-    return Container(
-      child: Stack(
-        children: <Widget>[
-          Padding(
-            padding: const EdgeInsets.only(
-              left: 8.0,
-              right: 36.0,
-              top: 4,
-              bottom: 4,
+  Widget _buildStar(BuildContext context) {
+    final state = ref.watch(_illustStoreProvider.select((s) => s.state));
+    return Semantics(
+      button: true,
+      toggled: state != 0,
+      label: I18n.of(context).bookmark,
+      child: InkResponse(
+        onTap: _onStar,
+        radius: 24,
+        onLongPress: () async {
+          HapticUtil.heavy();
+          final result = await showModalBottomSheet(
+            context: context,
+            clipBehavior: Clip.hardEdge,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
             ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  widget.illusts.title,
-                  maxLines: 1,
-                  overflow: TextOverflow.clip,
-                  style: Theme.of(context).textTheme.bodyMedium,
-                  strutStyle: StrutStyle(forceStrutHeight: true, leading: 0),
-                ),
-                Text(
-                  widget.illusts.user.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.clip,
-                  style: Theme.of(context).textTheme.bodySmall,
-                  strutStyle: StrutStyle(forceStrutHeight: true, leading: 0),
-                ),
-              ],
+            constraints: BoxConstraints.expand(
+              height: MediaQuery.of(context).size.height * .618,
             ),
-          ),
-          Align(
-            alignment: Alignment.centerRight,
-            child: GestureDetector(
-              child: StarIcon(
-                state: ref.watch(_illustStoreProvider.select((s) => s.state)),
+            isScrollControlled: true,
+            builder: (_) => TagForIllustPage(id: widget.illusts.id),
+          );
+          if (mounted && (result?.isNotEmpty ?? false)) {
+            LPrinter.d(result);
+            String restrict = result['restrict'];
+            List<String>? tags = result['tags'];
+            ref
+                .read(_illustStoreProvider.notifier)
+                .star(restrict: restrict, tags: tags, force: true);
+          }
+        },
+        child: SizedBox.square(
+          dimension: Gallery.touch,
+          child: Center(
+            child: Container(
+              width: 32,
+              height: 32,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: Theme.of(context).colorScheme.surface
+                    .withValues(alpha: .94),
               ),
-              onTap: _onStar,
-              onLongPress: () async {
-                HapticUtil.heavy();
-                final result = await showModalBottomSheet(
-                  context: context,
-                  clipBehavior: Clip.hardEdge,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.vertical(
-                      top: Radius.circular(16),
-                    ),
-                  ),
-                  constraints: BoxConstraints.expand(
-                    height: MediaQuery.of(context).size.height * .618,
-                  ),
-                  isScrollControlled: true,
-                  builder: (_) => TagForIllustPage(id: widget.illusts.id),
-                );
-                if (result?.isNotEmpty ?? false) {
-                  LPrinter.d(result);
-                  String restrict = result['restrict'];
-                  List<String>? tags = result['tags'];
-                  ref
-                      .read(_illustStoreProvider.notifier)
-                      .star(restrict: restrict, tags: tags, force: true);
-                }
-              },
+              child: IconTheme(
+                data: const IconThemeData(size: 19),
+                child: StarIcon(state: state),
+              ),
             ),
           ),
-        ],
+        ),
       ),
     );
   }
@@ -440,43 +404,16 @@ class _IllustCardState extends ConsumerState<IllustCard> {
           restrict: userSetting.defaultPrivateLike ? "private" : "public",
           tags: tags,
         );
-    if (success && userSetting.followAfterStar) {
+    if (mounted && success && userSetting.followAfterStar) {
       bool followSuccess = await ref
           .read(_illustStoreProvider.notifier)
           .followAfterStar();
-      if (followSuccess) {
+      if (mounted && followSuccess) {
         BotToast.showText(
           text: "${widget.illusts.user.name} ${I18n.of(context).followed}",
         );
       }
     }
-  }
-
-  Widget _buildVisibility() {
-    return Visibility(
-      visible:
-          widget.illusts.type != "illust" ||
-          widget.illusts.metaPages.isNotEmpty,
-      child: Align(
-        alignment: Alignment.topRight,
-        child: Padding(
-          padding: EdgeInsets.all(4.0),
-          child: Container(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(
-                vertical: 0.0,
-                horizontal: 4.0,
-              ),
-              child: cardText(),
-            ),
-            decoration: BoxDecoration(
-              color: Colors.black26,
-              borderRadius: BorderRadius.all(Radius.circular(4.0)),
-            ),
-          ),
-        ),
-      ),
-    );
   }
 }
 

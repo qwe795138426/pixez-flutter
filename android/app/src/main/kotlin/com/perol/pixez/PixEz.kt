@@ -23,10 +23,7 @@ import coil3.SingletonImageLoader
 import coil3.request.crossfade
 
 class PixEz : Application(), SingletonImageLoader.Factory {
-    override fun onCreate() {
-        super.onCreate()
-        CrashHandler.instance.init(applicationContext)
-    }
+
 
     override fun newImageLoader(context: PlatformContext): ImageLoader {
         return ImageLoader.Builder(this)

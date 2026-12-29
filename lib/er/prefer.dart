@@ -44,8 +44,8 @@ class Prefer {
     return _prefs?.getStringList(key);
   }
 
-  static Future<void> setStringList(String key, List<String> value) async {
-    await _prefs?.setStringList(key, value);
+  static Future<bool> setStringList(String key, List<String> value) async {
+    return await _prefs?.setStringList(key, value) ?? false;
   }
 
   static Future<void> remove(String key) async {

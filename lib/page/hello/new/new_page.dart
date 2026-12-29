@@ -18,7 +18,10 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
-import 'package:pixez/component/painter_avatar.dart';
+import 'package:pixez/component/gallery.dart';
+import 'package:pixez/component/gallery_tab_view.dart';
+import 'package:pixez/component/pixiv_image.dart';
+import 'package:pixez/page/user/users_page.dart';
 import 'package:pixez/i18n.dart';
 import 'package:pixez/page/follow/follow_list.dart';
 import 'package:pixez/page/hello/new/illust/new_illust_page.dart';
@@ -44,26 +47,36 @@ class NewPage extends ConsumerStatefulWidget {
 }
 
 class _NewPageState extends ConsumerState<NewPage>
-    with AutomaticKeepAliveClientMixin, TickerProviderStateMixin {
-  late TabController _tabController;
-  late StreamSubscription<String> subscription;
+    with AutomaticKeepAliveClientMixin {
+  TabController? _tabs;
+  final _watch = ScrollController();
+  final _following = ScrollController();
+  late final StreamSubscription<String> _top;
+
+  void _reselect(int i) {
+    if (i < 2) {
+      ref.read(topStoreProvider).setTop('${301 + i}');
+    } else {
+      Gallery.scrollToStart(context, i == 2 ? _watch : _following);
+    }
+  }
 
   @override
   void initState() {
-    _tabController = TabController(length: 4, vsync: this);
     super.initState();
-    subscription = ref.read(topStoreProvider).topStream.listen((event) {
-      if (event == "300") {
-        String name = (300 + _tabController.index + 1).toString();
-        ref.read(topStoreProvider).setTop(name);
-      }
+    _top = ref.read(topStoreProvider).topStream.listen((event) {
+      if (event == '300' &&
+          _tabs != null &&
+          TickerMode.valuesOf(context).enabled)
+        _reselect(_tabs!.index);
     });
   }
 
   @override
   void dispose() {
-    subscription.cancel();
-    _tabController.dispose();
+    _top.cancel();
+    _watch.dispose();
+    _following.dispose();
     super.dispose();
   }
 
@@ -71,60 +84,92 @@ class _NewPageState extends ConsumerState<NewPage>
   Widget build(BuildContext context) {
     super.build(context);
     final account = ref.watch(accountStoreProvider).now;
-    if (account != null)
-      return Column(
-        mainAxisSize: MainAxisSize.max,
-        children: <Widget>[
-          AppBar(
-            automaticallyImplyLeading: false,
-            title: TabBar(
-              indicatorSize: TabBarIndicatorSize.label,
-              tabAlignment: TabAlignment.start,
-              controller: _tabController,
-              isScrollable: true,
-              onTap: (i) {
-                HapticUtil.selectionClick();
-                if (_tabController.index == i)
-                  ref.read(topStoreProvider).setTop((301 + i).toString());
-              },
-              tabs: [
-                Tab(text: I18n.of(context).news),
-                Tab(text: I18n.of(context).bookmark),
-                Tab(text: I18n.of(context).watchlist),
-                Tab(text: I18n.of(context).news_follow_title),
-              ],
-            ),
-            actions: <Widget>[
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12.0),
-                child: Container(
-                  height: 26,
-                  width: 26,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    border: Border.all(color: Colors.white, width: 1.0),
-                  ),
-                  child: PainterAvatar(
-                    url: account.userImage,
-                    id: int.parse(account.userId),
+    if (account != null) {
+      final id = int.parse(account.userId);
+      final strings = I18n.of(context);
+      return DefaultTabController(
+        length: 4,
+        animationDuration: Gallery.motion(context, Gallery.turn),
+        child: Builder(
+          builder: (context) {
+            final tabs = _tabs = DefaultTabController.of(context);
+            return Column(
+              children: [
+                SafeArea(
+                  bottom: false,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: ListenableBuilder(
+                            listenable: tabs,
+                            builder: (context, _) {
+                              // TabBar calls animateTo *before* onTap. Compare with the index
+                              // presented to the user, not the newly assigned controller index.
+                              final selected = tabs.index;
+                              return TabBar(
+                                controller: tabs,
+                                isScrollable: true,
+                                tabAlignment: TabAlignment.start,
+                                onTap: (i) {
+                                  HapticUtil.selectionClick();
+                                  if (selected == i) _reselect(i);
+                                },
+                                tabs: [
+                                  for (final label in [
+                                    strings.news,
+                                    strings.bookmark,
+                                    strings.watchlist,
+                                    strings.news_follow_title,
+                                  ])
+                                    Tab(text: label),
+                                ],
+                              );
+                            },
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: account.name,
+                          icon: CircleAvatar(
+                            radius: 15,
+                            backgroundImage: PixivProvider.url(
+                              account.userImage,
+                            ),
+                          ),
+                          onPressed: () => Navigator.of(context).push(
+                            MaterialPageRoute(
+                              builder: (_) => UsersPage(id: id),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
-              ),
-            ],
-          ),
-          Expanded(
-            child: TabBarView(
-              controller: _tabController,
-              children: <Widget>[
-                NewIllustPage(),
-                BookmarkPage(isNested: false, id: int.parse(account.userId)),
-                WatchlistPage(),
-                FollowList(id: int.parse(account.userId)),
+                const Divider(),
+                Expanded(
+                  child: GalleryTabView(
+                    controller: tabs,
+                    children: [
+                      const NewIllustPage(),
+                      BookmarkPage(
+                        isNested: false,
+                        id: id,
+                        restrict: widget.bookRestrict,
+                      ),
+                      WatchlistPage(scrollController: _watch),
+                      FollowList(id: id, scrollController: _following),
+                    ],
+                  ),
+                ),
               ],
-            ),
-          ),
-        ],
+            );
+          },
+        ),
       );
+    }
+    _tabs = null;
     return DefaultTabController(
       length: 3,
       child: Scaffold(

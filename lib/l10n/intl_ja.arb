@@ -1,4 +1,8 @@
 {
+  "galleryReadingShelf": "続きを読む",
+  "galleryEnterFullscreen": "全画面表示",
+  "galleryExitFullscreen": "全画面表示を終了",
+  "galleryLatestRanking": "最新",
   "about": "PixEz について",
   "about_picture": "関連イラスト",
   "account_change": "アカウントの切り替え",

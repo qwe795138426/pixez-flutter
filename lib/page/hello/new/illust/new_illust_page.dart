@@ -18,7 +18,7 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
-import 'package:pixez/component/sort_group.dart';
+import 'package:pixez/component/gallery.dart';
 import 'package:pixez/i18n.dart';
 import 'package:pixez/lighting/lighting_page.dart';
 import 'package:pixez/lighting/lighting_store.dart';
@@ -35,146 +35,77 @@ class NewIllustPage extends ConsumerStatefulWidget {
 }
 
 class _NewIllustPageState extends ConsumerState<NewIllustPage> {
-  late ApiForceSource futureGet;
-  late StreamSubscription<String> subscription;
-  late ScrollController _scrollController;
+  late String _restrict = widget.restrict;
+  late ApiForceSource _source = _request(_restrict);
+  late final StreamSubscription<String> _top;
+  final _scroll = ScrollController();
+
+  ApiForceSource _request(String restrict) => ApiForceSource(
+    futureGet: (force) => apiClient.getFollowIllusts(restrict, force: force),
+    glanceKey: 'follow_illust',
+  );
 
   @override
   void initState() {
-    _scrollController = ScrollController();
-    futureGet = ApiForceSource(
-      futureGet: (e) => apiClient.getFollowIllusts(widget.restrict, force: e),
-      glanceKey: "follow_illust",
-    );
     super.initState();
-    subscription = ref.read(topStoreProvider).topStream.listen((event) {
-      if (event == "301") {
-        _scrollController.position.jumpTo(0);
-      }
+    _top = ref.read(topStoreProvider).topStream.listen((event) {
+      if (event == '301' && TickerMode.valuesOf(context).enabled)
+        Gallery.scrollToStart(context, _scroll);
     });
   }
 
   @override
   void dispose() {
-    subscription.cancel();
-    _scrollController.dispose();
+    _top.cancel();
+    _scroll.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    return Stack(
+    final s = I18n.of(context);
+    return Column(
       children: [
-        LightingList(
-          source: futureGet,
-          scrollController: _scrollController,
-          header: Container(height: 45.0),
-          portal: "new",
-        ),
         Align(
-          alignment: Alignment.topCenter,
-          child: Container(
-            child: SortGroup(
-              onChange: (index) {
-                if (index == 0)
-                  setState(() {
-                    futureGet = ApiForceSource(
-                      futureGet: (e) =>
-                          apiClient.getFollowIllusts('all', force: e),
-                      glanceKey: "follow_illust",
-                    );
-                  });
-                if (index == 1)
-                  setState(() {
-                    futureGet = ApiForceSource(
-                      futureGet: (e) =>
-                          apiClient.getFollowIllusts('public', force: e),
-                      glanceKey: "follow_illust",
-                    );
-                  });
-                if (index == 2)
-                  setState(() {
-                    futureGet = ApiForceSource(
-                      futureGet: (e) =>
-                          apiClient.getFollowIllusts('private', force: e),
-                      glanceKey: "follow_illust",
-                    );
-                  });
-              },
+          alignment: AlignmentDirectional.centerStart,
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(
+              horizontal: Gallery.gutter,
+              vertical: 2,
+            ),
+            child: Row(
+              spacing: Gallery.gap,
               children: [
-                I18n.of(context).all,
-                I18n.of(context).public,
-                I18n.of(context).private,
+                for (final (id, label) in [
+                  ('all', s.all),
+                  ('public', s.public),
+                  ('private', s.private),
+                ])
+                  ChoiceChip(
+                    label: Text(label),
+                    selected: _restrict == id,
+                    onSelected: (_) {
+                      if (id != _restrict)
+                        setState(() {
+                          _restrict = id;
+                          _source = _request(id);
+                        });
+                    },
+                  ),
               ],
             ),
           ),
         ),
-      ],
-    );
-  }
-
-  Container buildContainer(BuildContext context) {
-    return Container(
-      child: Align(
-        alignment: Alignment.centerRight,
-        child: IconButton(
-          icon: Icon(Icons.list),
-          onPressed: () {
-            showModalBottomSheet(
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
-              ),
-              context: context,
-              builder: (context) => SafeArea(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    ListTile(
-                      title: Text(I18n.of(context).all),
-                      onTap: () {
-                        Navigator.of(context).pop();
-                        setState(() {
-                          futureGet = ApiForceSource(
-                            futureGet: (e) =>
-                                apiClient.getFollowIllusts('all', force: e),
-                            glanceKey: "follow_illust",
-                          );
-                        });
-                      },
-                    ),
-                    ListTile(
-                      title: Text(I18n.of(context).public),
-                      onTap: () {
-                        Navigator.of(context).pop();
-                        setState(() {
-                          futureGet = ApiForceSource(
-                            futureGet: (e) =>
-                                apiClient.getFollowIllusts('public', force: e),
-                            glanceKey: "follow_illust",
-                          );
-                        });
-                      },
-                    ),
-                    ListTile(
-                      title: Text(I18n.of(context).private),
-                      onTap: () {
-                        Navigator.of(context).pop();
-                        setState(() {
-                          futureGet = ApiForceSource(
-                            futureGet: (e) =>
-                                apiClient.getFollowIllusts('private', force: e),
-                            glanceKey: "follow_illust",
-                          );
-                        });
-                      },
-                    ),
-                  ],
-                ),
-              ),
-            );
-          },
+        Expanded(
+          child: LightingList(
+            key: ValueKey(_restrict),
+            source: _source,
+            scrollController: _scroll,
+            portal: 'new',
+          ),
         ),
-      ),
+      ],
     );
   }
 }

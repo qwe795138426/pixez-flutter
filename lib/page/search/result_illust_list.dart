@@ -24,7 +24,8 @@ import 'package:pixez/i18n.dart';
 import 'package:pixez/lighting/lighting_page.dart';
 import 'package:pixez/lighting/lighting_store.dart';
 import 'package:pixez/network/api_client.dart';
-import 'package:pixez/page/search/suggest/search_suggestion_page.dart';
+import 'package:pixez/page/search/search_bar.dart'
+    show ResultQueryButton, ResultToolbar;
 import 'package:pixez/store/account_store.dart';
 import 'package:pixez/store/top_store.dart';
 
@@ -34,8 +35,15 @@ enum SearchDatePreset { none, day1, week1, month1, month6, year1, custom }
 
 class ResultIllustList extends ConsumerStatefulWidget {
   final String word;
+  final VoidCallback? onEdit;
+  final Key? resultsKey;
 
-  const ResultIllustList({Key? key, required this.word}) : super(key: key);
+  const ResultIllustList({
+    super.key,
+    required this.word,
+    this.onEdit,
+    this.resultsKey,
+  });
 
   @override
   _ResultIllustListState createState() => _ResultIllustListState();
@@ -101,7 +109,7 @@ class _ResultIllustListState extends ConsumerState<ResultIllustList> {
     super.initState();
     listen = ref.read(topStoreProvider).topStream.listen((event) {
       if (event == "401") {
-        _scrollController.position.jumpTo(0);
+        if (_scrollController.hasClients) _scrollController.jumpTo(0);
       }
     });
   }
@@ -148,6 +156,7 @@ class _ResultIllustListState extends ConsumerState<ResultIllustList> {
   @override
   void dispose() {
     listen.cancel();
+    _scrollController.dispose();
     super.dispose();
   }
 
@@ -159,59 +168,16 @@ class _ResultIllustListState extends ConsumerState<ResultIllustList> {
     return Container(
       child: Column(
         children: <Widget>[
-          Row(
-            children: <Widget>[
-              Expanded(
-                child: InkWell(
-                  onTap: () {
-                    Navigator.of(context).push(
-                      MaterialPageRoute(
-                        builder: (context) =>
-                            SearchSuggestionPage(preword: widget.word),
-                      ),
-                    );
-                  },
-                  child: Align(
-                    alignment: Alignment.centerLeft,
-                    child: Padding(
-                      padding: EdgeInsets.only(left: 16.0),
-                      child: Text(widget.word, textAlign: TextAlign.center),
-                    ),
-                  ),
-                ),
-              ),
-              Align(
-                alignment: Alignment.centerRight,
-                child: Padding(
-                  padding: const EdgeInsets.only(
-                    top: 8.0,
-                    bottom: 8.0,
-                    right: 8.0,
-                  ),
-                  child: Row(
-                    children: [
-                      _buildDateRangeButton(),
-                      if (isPremium)
-                        Padding(
-                          padding: const EdgeInsets.all(4.0),
-                          child: _buildPremiumStar(),
-                        ),
-                      Padding(
-                        padding: const EdgeInsets.all(4.0),
-                        child: _buildStar(),
-                      ),
-                      InkWell(
-                        child: Padding(
-                          padding: const EdgeInsets.all(4.0),
-                          child: Icon(Icons.filter_alt_outlined),
-                        ),
-                        onTap: () {
-                          _buildShowBottomSheet(context);
-                        },
-                      ),
-                    ],
-                  ),
-                ),
+          ResultToolbar(
+            query: ResultQueryButton(word: widget.word, onEdit: widget.onEdit),
+            tools: [
+              _buildDateRangeButton(),
+              if (isPremium) _buildPremiumStar(),
+              _buildStar(),
+              IconButton(
+                tooltip: I18n.of(context).filter,
+                icon: const Icon(Icons.filter_alt_outlined),
+                onPressed: () => _buildShowBottomSheet(context),
               ),
             ],
           ),
@@ -219,6 +185,7 @@ class _ResultIllustListState extends ConsumerState<ResultIllustList> {
             child: !inited
                 ? Container()
                 : LightingList(
+                    key: ValueKey((widget.resultsKey, futureGet)),
                     source: futureGet,
                     scrollController: _scrollController,
                     filter: (illust) {
@@ -249,14 +216,12 @@ class _ResultIllustListState extends ConsumerState<ResultIllustList> {
 
   Widget _buildDateRangeButton() {
     return PopupMenuButton<SearchDatePreset>(
-      child: Padding(
-        padding: const EdgeInsets.all(4.0),
-        child: Icon(
-          Icons.date_range,
-          color: _dateTimeRange != null
-              ? Theme.of(context).colorScheme.primary
-              : null,
-        ),
+      tooltip: I18n.of(context).date_preset_custom,
+      icon: Icon(
+        Icons.date_range,
+        color: _dateTimeRange != null
+            ? Theme.of(context).colorScheme.primary
+            : null,
       ),
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.all(Radius.circular(16.0)),
@@ -407,7 +372,8 @@ class _ResultIllustListState extends ConsumerState<ResultIllustList> {
   Widget _buildPremiumStar() {
     return PopupMenuButton<List<int>>(
       initialValue: _bookmarkNumList,
-      child: Icon(Icons.format_list_numbered),
+      tooltip: I18n.of(context).total_bookmark,
+      icon: const Icon(Icons.format_list_numbered),
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.all(Radius.circular(16.0)),
       ),
@@ -451,7 +417,8 @@ class _ResultIllustListState extends ConsumerState<ResultIllustList> {
   Widget _buildStar() {
     return PopupMenuButton(
       initialValue: _starValue,
-      child: Icon(Icons.sort),
+      tooltip: I18n.of(context).total_bookmark,
+      icon: const Icon(Icons.sort),
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.all(Radius.circular(16.0)),
       ),
@@ -584,12 +551,12 @@ class _ResultIllustSortWidgetState
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: <Widget>[
-                  TextButton(
-                    onPressed: () {},
-                    child: Text(
-                      I18n.of(context).filter,
-                      style: TextStyle(
-                        color: Theme.of(context).colorScheme.secondary,
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      child: Text(
+                        I18n.of(context).filter,
+                        style: Theme.of(context).textTheme.titleMedium,
                       ),
                     ),
                   ),
@@ -635,36 +602,19 @@ class _ResultIllustSortWidgetState
                   ],
                 ),
               ),
-              Container(
-                padding: const EdgeInsets.all(8.0),
-                child: Row(
+              const Divider(height: 24, indent: 16, endIndent: 16),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
                   children: [
                     for (final entry in ugoiraFilterMap.entries)
-                      Expanded(
-                        child: GestureDetector(
-                          onTap: () {
-                            setState(() {
-                              ugoiraFilter = entry.key;
-                            });
-                          },
-                          child: Container(
-                            margin: EdgeInsets.symmetric(horizontal: 4.0),
-                            padding: EdgeInsets.symmetric(vertical: 8.0),
-                            decoration: ugoiraFilter == entry.key
-                                ? BoxDecoration(
-                                    color: Theme.of(context)
-                                        .colorScheme
-                                        .secondaryContainer,
-                                    borderRadius: BorderRadius.circular(8.0),
-                                  )
-                                : null,
-                            child: Text(
-                              entry.value,
-                              textAlign: TextAlign.center,
-                              style: TextStyle(fontSize: 12),
-                            ),
-                          ),
-                        ),
+                      ChoiceChip(
+                        label: Text(entry.value),
+                        selected: ugoiraFilter == entry.key,
+                        onSelected: (_) =>
+                            setState(() => ugoiraFilter = entry.key),
                       ),
                   ],
                 ),
@@ -701,7 +651,12 @@ class _ResultIllustSortWidgetState
     BuildContext context,
     MapEntry<int, String> data,
   ) {
-    return GestureDetector(
+    return ListTile(
+      selected: selectSort == sort[index],
+      title: Text(data.value),
+      trailing: selectSort == sort[index]
+          ? const Icon(Icons.check, size: 20)
+          : null,
       onTap: () {
         final account = ref.read(accountStoreProvider).now;
         if (account != null && index == 2) {
@@ -716,24 +671,6 @@ class _ResultIllustSortWidgetState
           selectSort = sort[index];
         });
       },
-      behavior: HitTestBehavior.opaque,
-      child: Container(
-        margin: EdgeInsets.only(bottom: 8.0),
-        child: Text(data.value),
-        decoration: selectSort == sort[index]
-            ? BoxDecoration(
-                color: Theme.of(context).colorScheme.secondaryContainer,
-                borderRadius: BorderRadius.circular(8.0),
-              )
-            : null,
-        padding: const EdgeInsets.only(
-          top: 10.0,
-          bottom: 10.0,
-          left: 8,
-          right: 8,
-        ),
-        alignment: Alignment.centerLeft,
-      ),
     );
   }
 
@@ -742,30 +679,13 @@ class _ResultIllustSortWidgetState
     MapEntry<int, String> data,
     BuildContext context,
   ) {
-    return GestureDetector(
-      onTap: () {
-        setState(() {
-          searchTarget = search_target[index];
-        });
-      },
-      behavior: HitTestBehavior.opaque,
-      child: Container(
-        margin: EdgeInsets.only(bottom: 8.0),
-        child: Text(data.value),
-        decoration: search_target.indexOf(searchTarget) == index
-            ? BoxDecoration(
-                color: Theme.of(context).colorScheme.secondaryContainer,
-                borderRadius: BorderRadius.circular(8.0),
-              )
-            : null,
-        padding: const EdgeInsets.only(
-          top: 10.0,
-          bottom: 10.0,
-          left: 8,
-          right: 8,
-        ),
-        alignment: Alignment.centerLeft,
-      ),
+    return ListTile(
+      selected: search_target.indexOf(searchTarget) == index,
+      title: Text(data.value),
+      trailing: search_target.indexOf(searchTarget) == index
+          ? const Icon(Icons.check, size: 20)
+          : null,
+      onTap: () => setState(() => searchTarget = search_target[index]),
     );
   }
 }

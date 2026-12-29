@@ -1,4 +1,8 @@
 {
+  "galleryReadingShelf": "متابعة القراءة",
+  "galleryEnterFullscreen": "ملء الشاشة",
+  "galleryExitFullscreen": "الخروج من ملء الشاشة",
+  "galleryLatestRanking": "الأحدث",
   "about": "حول",
   "about_picture": "أعمال ذات صلة",
   "account_change": "تبديل الحساب",

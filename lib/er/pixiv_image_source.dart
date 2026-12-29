@@ -110,6 +110,8 @@ class PixivImageSource {
 }
 
 class PixivImageSourceInterceptor extends Interceptor {
+  // Local marker for cache requests whose source was fixed with the key.
+  static const resolved = 'x-pixez-source-resolved';
   final NetworkMode Function() networkMode;
   final String? Function() pictureSource;
 
@@ -120,6 +122,10 @@ class PixivImageSourceInterceptor extends Interceptor {
 
   @override
   void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
+    if (options.headers.remove(resolved) != null) {
+      handler.next(options);
+      return;
+    }
     options.path = PixivImageSource.resolveUri(
       options.uri,
       networkMode: networkMode(),

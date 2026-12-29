@@ -13,30 +13,24 @@
  *  this program. If not, see <http://www.gnu.org/licenses/>.
  */
 
-import 'dart:io';
-
 import 'dart:isolate';
 
 import 'package:dio/dio.dart';
 import 'package:dio_compatibility_layer/dio_compatibility_layer.dart';
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
-import 'package:pixez/network/pixiv_cache_manager.dart';
-import 'package:path_provider/path_provider.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:pixez/component/pixiv_image.dart';
 import 'package:pixez/er/app_container.dart';
 import 'package:pixez/er/hoster.dart';
-import 'package:pixez/er/lprinter.dart';
-import 'package:pixez/er/pixiv_image_source.dart';
 import 'package:pixez/er/toaster.dart';
 import 'package:pixez/i18n.dart';
 import 'package:pixez/models/illust.dart';
 import 'package:pixez/models/task_persist.dart';
 import 'package:pixez/network/network_mode.dart';
 import 'package:pixez/network/pixez_network_settings.dart';
+import 'package:pixez/network/pixiv_cache_manager.dart';
 import 'package:pixez/store/save_store.dart';
-import 'package:pixez/page/splash/splash_store.dart';
 import 'package:pixez/store/user_setting.dart';
 import 'package:pixez/utils/haptic_util.dart';
 import 'package:quiver/collection.dart';
@@ -45,368 +39,220 @@ import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 part 'fetcher.g.dart';
 
-enum IsoTaskState { INIT, APPEND, PROGRESS, ERROR, COMPLETE, RELOAD }
-
-class IsoContactBean {
-  final IsoTaskState state;
-  final dynamic data;
-
-  IsoContactBean({required this.state, required this.data});
-}
-
-class IsoProgressBean {
-  final int min, total;
-  final String url;
-
-  IsoProgressBean({required this.min, required this.total, required this.url});
-}
+typedef _Transport = (String, NetworkMode, String?);
+typedef _Progress = ({String url, int min, int total});
+typedef _Result = ({String key, TransferableTypedData? bytes});
 
 class TaskBean {
-  String? url;
-  Illusts? illusts;
-  String? fileName;
-  String? savePath;
-  String? source;
-  String? host;
-  NetworkMode? networkMode;
-  String? proxyUrl;
+  final PixivImageRequest image;
+  final Illusts illusts;
+  final String fileName;
 
-  TaskBean({
-    required this.url,
-    required this.illusts,
-    required this.fileName,
-    required this.savePath,
-    this.networkMode,
-    this.proxyUrl,
-    this.host,
-    this.source,
-  });
-}
-
-class NetworkReloadMessage {
-  final NetworkMode networkMode;
-  final String? source;
-  final String? proxyUrl;
-
-  NetworkReloadMessage({
-    required this.networkMode,
-    required this.source,
-    required this.proxyUrl,
-  });
+  TaskBean(this.image, this.illusts, this.fileName);
+  String get url => image.url;
+  _Transport get transport =>
+      (image.scope.source, image.scope.mode, image.scope.proxyUrl);
 }
 
 class Fetcher {
   BuildContext? context;
-  List<TaskBean> queue = [];
-  ReceivePort receivePort = ReceivePort();
-  SendPort? sendPortToChild;
-  Isolate? isolate;
-  TaskPersistProvider taskPersistProvider = TaskPersistProvider();
-  LruMap<String, JobEntity> jobMaps = LruMap();
-
-  Fetcher() {}
-
-  start(String pictureSource) async {
-    if (receivePort.isBroadcast) return;
-    await taskPersistProvider.open();
-    await taskPersistProvider.getAllAccount();
-    LPrinter.d("Fetcher start");
-    receivePort.listen((message) {
-      try {
-        IsoContactBean isoContactBean = message;
-        switch (isoContactBean.state) {
-          case IsoTaskState.INIT:
-            sendPortToChild = isoContactBean.data;
-            break;
-          case IsoTaskState.PROGRESS:
-            IsoProgressBean isoProgressBean = isoContactBean.data;
-            var job = jobMaps[isoProgressBean.url];
-            if (job != null) {
-              job
-                ..min = isoProgressBean.min
-                ..status = 1
-                ..max = isoProgressBean.total;
-            } else {
-              jobMaps[isoProgressBean.url] = JobEntity()
-                ..status = 1
-                ..min = isoProgressBean.min
-                ..max = isoProgressBean.total;
-            }
-            break;
-          case IsoTaskState.COMPLETE:
-            TaskBean taskBean = isoContactBean.data;
-            urlPool.remove(taskBean.url);
-            if (queue.isNotEmpty) {
-              queue.removeWhere((element) => element.url == taskBean.url);
-              LPrinter.d("c ${queue.length}");
-            }
-            jobMaps.removeWhere((key, value) => key == taskBean.url);
-            nextJob();
-            _complete(
-              taskBean.url!,
-              taskBean.savePath!,
-              taskBean.fileName!,
-              taskBean.illusts!,
-            );
-            break;
-          case IsoTaskState.ERROR:
-            TaskBean taskBean = isoContactBean.data;
-            urlPool.remove(taskBean.url);
-            if (queue.isNotEmpty) {
-              queue.removeWhere((element) => element.url == taskBean.url);
-              LPrinter.d("c ${queue.length}");
-            }
-            jobMaps.removeWhere((key, value) => key == taskBean.url);
-            nextJob();
-            _errorD(taskBean.url!);
-            break;
-          default:
-            break;
-        }
-      } catch (e) {}
-    });
-    isolate = await Isolate.spawn(
-      entryPoint,
-      SendMessage(
-        receivePort.sendPort,
-        pictureSource,
-        appContainer.read(userSettingProvider).networkMode,
-        appContainer.read(userSettingProvider).proxyUrl,
-        RootIsolateToken.instance!,
+  final List<TaskBean> queue = [];
+  final _active = <String, TaskBean>{};
+  List<TaskPersist> get runningTasks => [
+    for (final task in _active.values)
+      TaskPersist(
+        userName: task.illusts.user.name,
+        title: task.illusts.title,
+        url: task.url,
+        userId: task.illusts.user.id,
+        illustId: task.illusts.id,
+        fileName: task.fileName,
+        status: 1,
       ),
-      debugName: 'childIsolate',
-    );
+  ];
+  final _messages = ReceivePort();
+  SendPort? _worker;
+  Isolate? _isolate;
+  TaskPersistProvider taskPersistProvider = TaskPersistProvider();
+  final jobMaps = LruMap<String, JobEntity>();
+
+  Future<void>? _startup;
+  Future<void> start() => _startup ??= _start();
+
+  Future<void> _start() async {
+    await taskPersistProvider.open();
+    _messages.listen((message) {
+      switch (message) {
+        case SendPort port:
+          _worker = port;
+          nextJob();
+        case _Progress progress:
+          jobMaps[progress.url] = JobEntity()
+            ..status = 1
+            ..min = progress.min
+            ..max = progress.total;
+        case _Result result:
+          _finish(result);
+      }
+    });
+    _isolate = await Isolate.spawn(_entryPoint, (
+      _messages.sendPort,
+      RootIsolateToken.instance!,
+    ), debugName: 'imageDownloader');
   }
 
-  save(String url, Illusts illusts, String fileName) async {
-    LPrinter.d(sendPortToChild.toString() + url);
-    var taskBean = TaskBean(
-      url: url,
-      illusts: illusts,
-      fileName: fileName,
-      networkMode: appContainer.read(userSettingProvider).networkMode,
-      proxyUrl: appContainer.read(userSettingProvider).proxyUrl,
-      source: appContainer.read(userSettingProvider).pictureSource,
-      host: appContainer.read(splashStoreProvider).host,
-      savePath: (await getTemporaryDirectory()).path,
-    );
-    queue.add(taskBean);
+  Future<void> save(
+    String url,
+    Illusts illusts,
+    String fileName, {
+    PixivImageScope? scope,
+  }) async {
+    final image = (scope ?? PixivImageScope.current()).request(url);
+    if (queue.any((task) => task.image.key == image.key)) return;
+    queue.add(TaskBean(image, illusts, fileName));
     nextJob();
   }
 
-  List<String> urlPool = [];
+  void nextJob() {
+    final worker = _worker;
+    if (worker == null) return;
+    final limit = appContainer.read(userSettingProvider).maxRunningTask;
+    for (final task in queue) {
+      if (_active.length >= limit) break;
+      if (_active.containsKey(task.url)) continue;
+      // Drain the previous transport before replacing its adapter. Tasks
+      // sharing a transport can download concurrently, even across accounts.
+      if (_active.isNotEmpty &&
+          _active.values.first.transport != task.transport)
+        break;
+      _active[task.url] = task;
+      worker.send(task.image);
+    }
+  }
 
-  nextJob() {
-    if (queue.isNotEmpty &&
-        urlPool.length < appContainer.read(userSettingProvider).maxRunningTask) {
-      TaskBean? first = null;
-      for (var i in queue) {
-        if (!urlPool.contains(i.url)) {
-          first = i;
-          break;
+  Future<void> _finish(_Result result) async {
+    final task = _active.values.firstWhere((t) => t.image.key == result.key);
+    final url = task.url;
+    try {
+      final persisted = await taskPersistProvider.getAccount(url);
+      if (persisted == null) return;
+      final bytes = result.bytes;
+      var saved = false;
+      if (bytes != null) {
+        try {
+          await appContainer
+              .read(saveStoreProvider)
+              .saveToGallery(
+                bytes.materialize().asUint8List(),
+                task.illusts,
+                task.fileName,
+              );
+          saved = true;
+        } catch (_) {
+          // Keep the cached file available for a gallery retry.
         }
       }
-      if (first == null) return;
-      final userSetting = appContainer.read(userSettingProvider);
-      first.networkMode = userSetting.networkMode;
-      first.proxyUrl = userSetting.proxyUrl;
-      first.source = userSetting.pictureSource;
-      first.host = appContainer.read(splashStoreProvider).host;
-      IsoContactBean isoContactBean = IsoContactBean(
-        state: IsoTaskState.APPEND,
-        data: first,
-      );
-      sendPortToChild?.send(isoContactBean);
-      if (first.url != null) urlPool.add(first.url!);
+      if (saved) {
+        final owner = context;
+        if (owner != null && owner.mounted) {
+          Toaster.downloadOk('${task.illusts.title} ${I18n.of(owner).saved}');
+        }
+      } else {
+        HapticUtil.error();
+      }
+      final status = saved ? 2 : 3;
+      jobMaps[url] = JobEntity()
+        ..status = status
+        ..min = 1
+        ..max = 1;
+      await taskPersistProvider.update(persisted..status = status);
+    } finally {
+      _active.remove(url);
+      queue.remove(task);
+      nextJob();
     }
   }
 
   void stop() {
-    isolate?.kill(priority: Isolate.immediate);
-  }
-
-  void reloadNetwork() {
-    sendPortToChild?.send(
-      IsoContactBean(
-        state: IsoTaskState.RELOAD,
-        data: NetworkReloadMessage(
-          networkMode: appContainer.read(userSettingProvider).networkMode,
-          source: appContainer.read(userSettingProvider).pictureSource,
-          proxyUrl: appContainer.read(userSettingProvider).proxyUrl,
-        ),
-      ),
-    );
-  }
-
-  Future<void> _complete(
-    String url,
-    String savePath,
-    String fileName,
-    Illusts illusts,
-  ) async {
-    var taskPersist = await taskPersistProvider.getAccount(url);
-    if (taskPersist == null) return;
-    await taskPersistProvider.update(taskPersist..status = 2);
-    File file = File(savePath + Platform.pathSeparator + fileName);
-    final uint8list = await file.readAsBytes();
-    await appContainer
-        .read(saveStoreProvider)
-        .saveToGallery(uint8list, illusts, fileName);
-    Toaster.downloadOk("${illusts.title} ${I18n.of(context!).saved}");
-    var job = jobMaps[url];
-    if (job != null) {
-      job.status = 2;
-    } else {
-      jobMaps[url] = JobEntity()
-        ..status = 2
-        ..min = 1
-        ..max = 1;
-    }
-  }
-
-  Future<void> _errorD(String url) async {
-    var taskPersist = await taskPersistProvider.getAccount(url);
-    if (taskPersist == null) return;
-    await taskPersistProvider.update(taskPersist..status = 3);
-    HapticUtil.error();
-    var job = jobMaps[url];
-    if (job != null) {
-      job.status = 3;
-    } else {
-      jobMaps[url] = JobEntity()
-        ..status = 3
-        ..min = 1
-        ..max = 1;
-    }
+    _isolate?.kill(priority: Isolate.immediate);
+    _messages.close();
   }
 }
 
-class SendMessage {
-  final SendPort sendPort;
-  final String pictureSource;
-  final NetworkMode networkMode;
-  final String? proxyUrl;
-  final RootIsolateToken rootIsolateToken;
-
-  SendMessage(
-    this.sendPort,
-    this.pictureSource,
-    this.networkMode,
-    this.proxyUrl,
-    this.rootIsolateToken,
-  );
+/// The worker gets a fully resolved URL and key. No provider or mutable source
+/// interceptor may change them between the cache lookup and the network read.
+Future<Uint8List> downloadOriginal(
+  PixivImageRequest image,
+  CacheManager cache,
+  void Function(int, int) onProgress,
+) async {
+  FileInfo? latest;
+  await for (final result in cache.getFileStream(
+    image.resolvedUrl,
+    key: image.key,
+    headers: Hoster.header(url: image.url),
+    withProgress: true,
+  )) {
+    if (result is DownloadProgress) {
+      onProgress(result.downloaded, result.totalSize ?? 1);
+    } else if (result is FileInfo) {
+      latest = result;
+    }
+  }
+  // A stale entry followed by a refresh must produce only one gallery save.
+  if (latest == null) throw StateError('Missing original image');
+  return latest.file.readAsBytes();
 }
 
-entryPoint(SendMessage message) async {
-  String pictureSource = message.pictureSource;
-  var currentPictureSource = pictureSource;
-  var currentNetworkMode = message.networkMode;
-  var currentProxyUrl = message.proxyUrl;
-  RootIsolateToken rootIsolateToken = message.rootIsolateToken;
-  SendPort sendPort = message.sendPort;
-  LPrinter.d("entryPoint ====== $pictureSource");
-  BackgroundIsolateBinaryMessenger.ensureInitialized(rootIsolateToken);
+Future<void> _entryPoint((SendPort, RootIsolateToken) message) async {
+  final (parent, token) = message;
+  BackgroundIsolateBinaryMessenger.ensureInitialized(token);
   await r.Rhttp.init();
   await Hoster.initMap();
   Hoster.dnsQueryFetcher();
   final dio = Dio();
-  final client = await r.RhttpCompatibleClient.create(
-    settings: PixezNetworkSettings.forImages(
-      currentPictureSource,
-      currentNetworkMode,
-      proxyUrl: currentProxyUrl,
-    ),
-  );
-  dio.interceptors.add(
-    PixivImageSourceInterceptor(
-      networkMode: () => currentNetworkMode,
-      pictureSource: () => currentPictureSource,
-    ),
-  );
-  dio.httpClientAdapter = ConversionLayerAdapter(client);
   PixivCacheManager.initialize(dio);
-  ReceivePort receivePort = ReceivePort();
-  sendPort.send(
-    IsoContactBean(state: IsoTaskState.INIT, data: receivePort.sendPort),
-  );
-
-  receivePort.listen((message) async {
-    try {
-      IsoContactBean isoContactBean = message;
-      if (isoContactBean.state == IsoTaskState.RELOAD) {
-        final reload = isoContactBean.data as NetworkReloadMessage;
-        currentNetworkMode = reload.networkMode;
-        currentPictureSource = reload.source ?? PixezNetworkSettings.imageHost;
-        currentProxyUrl = reload.proxyUrl;
-        final newClient = await r.RhttpCompatibleClient.create(
+  _Transport? current;
+  final requests = ReceivePort();
+  parent.send(requests.sendPort);
+  await for (final image in requests.cast<PixivImageRequest>()) {
+    final scope = image.scope;
+    final transport = (scope.source, scope.mode, scope.proxyUrl);
+    if (transport != current) {
+      try {
+        final client = await r.RhttpCompatibleClient.create(
           settings: PixezNetworkSettings.forImages(
-            currentPictureSource,
-            currentNetworkMode,
-            proxyUrl: currentProxyUrl,
+            scope.source,
+            scope.mode,
+            proxyUrl: scope.proxyUrl,
           ),
         );
-        dio.httpClientAdapter = ConversionLayerAdapter(newClient);
-        return;
+        dio.httpClientAdapter.close();
+        dio.httpClientAdapter = ConversionLayerAdapter(client);
+        current = transport;
+      } catch (_) {
+        parent.send((key: image.key, bytes: null));
+        continue;
       }
-      TaskBean taskBean = isoContactBean.data;
-      switch (isoContactBean.state) {
-        case IsoTaskState.ERROR:
-          break;
-        case IsoTaskState.APPEND:
-          try {
-            currentPictureSource = taskBean.source ?? pictureSource;
-            currentNetworkMode = taskBean.networkMode ?? message.networkMode;
-            currentProxyUrl = taskBean.proxyUrl;
-            print("========taskBean.savePath: ${taskBean.savePath}");
-            var savePath =
-                taskBean.savePath! +
-                Platform.pathSeparator +
-                taskBean.fileName!;
-            await for (final response in pixivCacheManager!.getFileStream(
-              taskBean.url!,
-              headers: {
-                "referer": "https://app-api.pixiv.net/",
-                "User-Agent": "PixivIOSApp/5.8.0",
-              },
-              withProgress: true,
-            )) {
-              if (response is DownloadProgress) {
-                sendPort.send(
-                  IsoContactBean(
-                    state: IsoTaskState.PROGRESS,
-                    data: IsoProgressBean(
-                      min: response.downloaded,
-                      total: response.totalSize ?? 1,
-                      url: taskBean.url!,
-                    ),
-                  ),
-                );
-              } else if (response is FileInfo) {
-                File file = File(savePath);
-                if (!file.parent.existsSync()) {
-                  file.parent.createSync(recursive: true);
-                }
-                await response.file.copy(file.path);
-                sendPort.send(
-                  IsoContactBean(state: IsoTaskState.COMPLETE, data: taskBean),
-                );
-              }
-            }
-          } catch (e) {
-            LPrinter.d("fetcher=======");
-            LPrinter.d(e);
-            sendPort.send(
-              IsoContactBean(state: IsoTaskState.ERROR, data: taskBean),
-            );
-          }
-          break;
-        default:
-          break;
-      }
-    } catch (e) {
-      LPrinter.d(e);
     }
-  });
+    _download(image, parent);
+  }
+}
+
+Future<void> _download(PixivImageRequest image, SendPort parent) async {
+  TransferableTypedData? data;
+  try {
+    final bytes = await downloadOriginal(image, PixivCacheManager.instance, (
+      min,
+      total,
+    ) {
+      parent.send((url: image.url, min: min, total: total));
+    });
+    data = TransferableTypedData.fromList([bytes]);
+  } catch (_) {
+    // A missing payload reports failure without logging the URL or proxy.
+  }
+  parent.send((key: image.key, bytes: data));
 }
 
 @Riverpod(keepAlive: true)

@@ -19,7 +19,7 @@ import 'dart:math';
 
 import 'package:material_ui/material_ui.dart' hide SearchBar;
 import 'package:hooks_riverpod/hooks_riverpod.dart';
-import 'package:pixez/component/pixiv_image.dart';
+import 'package:pixez/component/gallery.dart';
 import 'package:pixez/er/leader.dart';
 import 'package:pixez/i18n.dart';
 import 'package:pixez/models/tags.dart';
@@ -30,7 +30,7 @@ import 'package:pixez/page/search/search_bar.dart';
 import 'package:pixez/page/search/suggest/search_suggestion_page.dart';
 import 'package:pixez/page/search/trend_tags_store.dart';
 import 'package:pixez/page/webview/saucenao_webview_page.dart';
-import 'package:pixez/store/account_store.dart';
+import 'package:pixez/page/search/search_scope.dart';
 import 'package:pixez/store/tag_history_store.dart';
 import 'package:pixez/store/top_store.dart';
 import 'package:pixez/store/user_setting.dart';
@@ -44,27 +44,14 @@ class SearchPage extends ConsumerStatefulWidget {
 }
 
 class _SearchPageState extends ConsumerState<SearchPage>
-    with TickerProviderStateMixin, AutomaticKeepAliveClientMixin {
-  String editString = "";
-  late AnimationController _animationController;
-  late Animation<double> animation;
+    with AutomaticKeepAliveClientMixin {
   late StreamSubscription<String> _topSubscription;
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    _animationController.forward();
-  }
+  final TextEditingController _historyFilter = TextEditingController();
+  bool _historyFilterVisible = false;
+  String _historyQuery = '';
 
   @override
   void initState() {
-    _animationController = AnimationController(
-      duration: const Duration(milliseconds: 500),
-      vsync: this,
-    );
-    animation = Tween(begin: 0.0, end: 0.25).animate(_animationController);
-
-    _tabController = TabController(length: 3, vsync: this);
     super.initState();
     ref.read(tagHistoryStoreProvider.notifier).fetch();
     ref.read(trendTagsStoreProvider.notifier).fetch();
@@ -86,101 +73,73 @@ class _SearchPageState extends ConsumerState<SearchPage>
   @override
   void dispose() {
     _topSubscription.cancel();
-    _animationController.dispose();
-    _tabController.dispose();
+    _historyFilter.dispose();
     super.dispose();
-  }
-
-  Widget _buildFirstRow(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 0),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: <Widget>[
-          Container(
-            child: Padding(
-              child: Text(
-                I18n.of(context).search,
-                style: TextStyle(
-                  fontWeight: FontWeight.bold,
-                  fontSize: 30.0,
-                  color: Theme.of(context).textTheme.titleLarge!.color,
-                ),
-              ),
-              padding: EdgeInsets.only(left: 16.0, bottom: 10.0),
-            ),
-          ),
-        ],
-      ),
-    );
   }
 
   bool _tagExpand = false;
 
+  void _toggleHistoryFilter() {
+    setState(() {
+      _historyFilterVisible = !_historyFilterVisible;
+      if (!_historyFilterVisible) {
+        _historyFilter.clear();
+        _historyQuery = '';
+      }
+    });
+  }
+
+  void _clearHistoryFilter() {
+    _historyFilter.clear();
+    setState(() => _historyQuery = '');
+  }
+
+  List<TagsPersist> _visibleHistory(List<TagsPersist> tags, String query) {
+    final keyword = query.trim().toLowerCase();
+    final matched = keyword.isEmpty
+        ? tags
+        : tags
+              .where(
+                (tag) =>
+                    tag.name.toLowerCase().contains(keyword) ||
+                    tag.translatedName.toLowerCase().contains(keyword),
+              )
+              .toList();
+    final pinned = matched.where((tag) => tag.pinned).toList();
+    final rest = matched.where((tag) => !tag.pinned).toList();
+    return [...pinned, ...rest];
+  }
+
   @override
   Widget build(BuildContext context) {
     super.build(context);
-    final account = ref.watch(accountStoreProvider).now;
-    final trendTagsState = ref.watch(trendTagsStoreProvider);
-    final tagHistoryState = ref.watch(tagHistoryStoreProvider);
-    return LayoutBuilder(
-      builder: (context, snapshot) {
-        if (account != null)
-          return NestedScrollView(
-            body: _buildContent(
-              context,
-              snapshot,
-              tagHistoryState,
-              trendTagsState,
-            ),
-            headerSliverBuilder:
-                (BuildContext context, bool innerBoxIsScrolled) {
-                  return [
-                    SliverToBoxAdapter(
-                      child: Container(
-                        height: MediaQuery.of(context).padding.top,
-                      ),
-                    ),
-                    SliverToBoxAdapter(
-                      child: SearchBar(
-                        onSaucenao: () {
-                          if (ref
-                              .read(userSettingProvider)
-                              .useSaunceNaoWebview) {
-                            Leader.push(context, SauncenaoWebview());
-                          } else {
-                            SauceNaoModal.show(context);
-                          }
-                        },
-                      ),
-                    ),
-                  ];
-                },
-          );
-        return Column(
-          children: <Widget>[
-            AppBar(
-              automaticallyImplyLeading: false,
-              title: Text(
-                I18n.of(context).search,
-                style: Theme.of(context).textTheme.titleLarge,
+    final trend = ref.watch(trendTagsStoreProvider);
+    final history = ref.watch(tagHistoryStoreProvider);
+    return SafeArea(
+      bottom: false,
+      child: Column(
+        children: [
+          SearchBar(
+            onSaucenao: () {
+              if (ref.read(userSettingProvider).useSaunceNaoWebview) {
+                Leader.push(context, SauncenaoWebview());
+              } else {
+                SauceNaoModal.show(context);
+              }
+            },
+          ),
+          const SearchTabs(),
+          Expanded(
+            child: ValueListenableBuilder(
+              valueListenable: SearchScope.current,
+              builder: (context, scope, _) => LayoutBuilder(
+                builder: (context, box) =>
+                    _buildContent(context, box, history, trend, scope),
               ),
-              actions: <Widget>[
-                IconButton(
-                  icon: Icon(Icons.search),
-                  onPressed: () {
-                    Navigator.of(context, rootNavigator: true).push(
-                      MaterialPageRoute(
-                        builder: (context) => SearchSuggestionPage(),
-                      ),
-                    );
-                  },
-                ),
-              ],
             ),
-          ],
-        );
-      },
+          ),
+        ],
+      ),
     );
   }
 
@@ -189,38 +148,52 @@ class _SearchPageState extends ConsumerState<SearchPage>
     BoxConstraints snapshot,
     TagHistoryState tagHistoryState,
     TrendTagsState trendTagsState,
+    SearchScope scope,
   ) {
-    final rowCount = max(3, (snapshot.maxWidth / 200).floor());
+    final scopeTags = tagHistoryState.tags
+        .where((tag) => (tag.type ?? 0) == scope.index)
+        .toList();
+    final query = _historyQuery.trim();
+    final targetTags = _visibleHistory(scopeTags, query);
+    final hasHistory = scopeTags.isNotEmpty;
+    final rowCount = max(2, (snapshot.maxWidth / 180).floor());
     return RefreshIndicator(
       onRefresh: () {
         return ref.read(trendTagsStoreProvider.notifier).fetch();
       },
       child: CustomScrollView(
+        key: PageStorageKey(scope),
         slivers: [
-          SliverToBoxAdapter(child: _buildFirstRow(context)),
           SliverToBoxAdapter(
             child: Builder(
               builder: (context) {
-                if (tagHistoryState.tags
-                    .where(
-                      (element) => element.type == null || element.type == 0,
-                    )
-                    .isNotEmpty)
+                if (hasHistory)
                   return Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 16.0),
+                    padding: const EdgeInsets.fromLTRB(16.0, 0, 8.0, 0),
                     child: Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      crossAxisAlignment: CrossAxisAlignment.end,
+                      crossAxisAlignment: CrossAxisAlignment.center,
                       children: [
-                        Text(
-                          I18n.of(context).history,
-                          style: TextStyle(
-                            fontSize: 16.0,
-                            color: Theme.of(context)
-                                .textTheme
-                                .headlineSmall!
-                                .color,
+                        Expanded(
+                          child: Text(
+                            I18n.of(context).history,
+                            style: Theme.of(context).textTheme.titleMedium,
                           ),
+                        ),
+                        IconButton(
+                          key: const Key('search-history-filter-toggle'),
+                          tooltip: _historyText(
+                            context,
+                            zh: '筛选历史',
+                            en: 'Filter history',
+                          ),
+                          icon: Icon(
+                            _historyFilterVisible
+                                ? Icons.filter_list_off
+                                : Icons.filter_list,
+                            size: 20,
+                          ),
+                          onPressed: _toggleHistoryFilter,
                         ),
                       ],
                     ),
@@ -230,29 +203,80 @@ class _SearchPageState extends ConsumerState<SearchPage>
               },
             ),
           ),
+          if (hasHistory && _historyFilterVisible)
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16.0, 4.0, 16.0, 8.0),
+                child: TextField(
+                  key: const Key('search-history-filter-field'),
+                  controller: _historyFilter,
+                  autofocus: true,
+                  textInputAction: TextInputAction.search,
+                  decoration: InputDecoration(
+                    isDense: true,
+                    prefixIcon: const Icon(Icons.search, size: 18),
+                    hintText: _historyText(
+                      context,
+                      zh: '筛选搜索历史',
+                      en: 'Filter search history',
+                    ),
+                    suffixIcon: _historyQuery.isEmpty
+                        ? null
+                        : IconButton(
+                            tooltip: _historyText(
+                              context,
+                              zh: '清除筛选',
+                              en: 'Clear filter',
+                            ),
+                            icon: const Icon(Icons.close, size: 18),
+                            onPressed: _clearHistoryFilter,
+                          ),
+                    border: const OutlineInputBorder(),
+                  ),
+                  onChanged: (value) => setState(() => _historyQuery = value),
+                ),
+              ),
+            ),
           SliverPadding(
-            padding: EdgeInsets.symmetric(horizontal: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 16),
             sliver: SliverToBoxAdapter(
               child: Builder(
                 builder: (BuildContext context) {
-                  if (tagHistoryState.tags.isNotEmpty) {
-                    final targetTags = tagHistoryState.tags
-                        .where(
-                          (element) =>
-                              element.type == null || element.type == 0,
-                        )
-                        .toList();
-                    if (targetTags.length > 20) {
-                      final resultTags = targetTags.sublist(0, 12);
+                  if (hasHistory && targetTags.isEmpty) {
+                    return Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16.0,
+                        vertical: 8.0,
+                      ),
+                      child: Text(
+                        _historyText(
+                          context,
+                          zh: '没有匹配的历史记录',
+                          en: 'No matching history',
+                        ),
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    );
+                  }
+                  if (targetTags.isNotEmpty) {
+                    final limited =
+                        query.isEmpty && !_tagExpand && targetTags.length > 20;
+                    final resultTags = limited
+                        ? targetTags.sublist(0, 12)
+                        : targetTags;
+                    if (targetTags.length > 20 && query.isEmpty) {
                       return Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 5.0),
+                        padding: EdgeInsets.zero,
                         child: Wrap(
                           children: [
-                            for (var f in _tagExpand ? targetTags : resultTags)
+                            for (var f in resultTags)
                               buildActionChip(f, context),
                             ActionChip(
                               label: AnimatedSwitcher(
-                                duration: Duration(milliseconds: 300),
+                                duration: Gallery.motion(
+                                  context,
+                                  const Duration(milliseconds: 240),
+                                ),
                                 transitionBuilder: (child, anim) {
                                   return ScaleTransition(
                                     child: child,
@@ -274,18 +298,18 @@ class _SearchPageState extends ConsumerState<SearchPage>
                             ),
                           ],
                           runSpacing: 0.0,
-                          spacing: 5.0,
+                          spacing: 8.0,
                         ),
                       );
                     }
                     return Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 5.0),
+                      padding: EdgeInsets.zero,
                       child: Wrap(
                         children: [
                           for (var f in targetTags) buildActionChip(f, context),
                         ],
                         runSpacing: 0.0,
-                        spacing: 3.0,
+                        spacing: 8.0,
                       ),
                     );
                   }
@@ -297,11 +321,7 @@ class _SearchPageState extends ConsumerState<SearchPage>
           SliverToBoxAdapter(
             child: Builder(
               builder: (context) {
-                if (tagHistoryState.tags
-                    .where(
-                      (element) => element.type == null || element.type == 0,
-                    )
-                    .isNotEmpty)
+                if (hasHistory)
                   return InkWell(
                     onTap: () {
                       HapticUtil.heavy();
@@ -321,7 +341,12 @@ class _SearchPageState extends ConsumerState<SearchPage>
                                 onPressed: () {
                                   ref
                                       .read(tagHistoryStoreProvider.notifier)
-                                      .deleteAll();
+                                      .deleteAll(type: scope.index);
+                                  if (_historyFilterVisible ||
+                                      _historyQuery.isNotEmpty) {
+                                    _historyFilter.clear();
+                                    _historyQuery = '';
+                                  }
                                   Navigator.of(context).pop();
                                 },
                                 child: Text(I18n.of(context).ok),
@@ -333,10 +358,14 @@ class _SearchPageState extends ConsumerState<SearchPage>
                     },
                     child: Center(
                       child: Padding(
-                        padding: const EdgeInsets.all(8.0),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          crossAxisAlignment: CrossAxisAlignment.center,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 12,
+                        ),
+                        child: Wrap(
+                          alignment: WrapAlignment.center,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          spacing: 8,
                           children: [
                             Icon(
                               Icons.delete_outline,
@@ -366,104 +395,48 @@ class _SearchPageState extends ConsumerState<SearchPage>
             ),
           ),
           SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16.0),
-              child: Text(
-                I18n.of(context).recommand_tag,
-                style: TextStyle(
-                  fontSize: 16.0,
-                  color: Theme.of(context).textTheme.titleLarge!.color,
-                ),
-              ),
-            ),
+            child: GallerySection(title: I18n.of(context).recommand_tag),
           ),
           if (trendTagsState.visibleTrendTags.isNotEmpty)
             SliverPadding(
-              padding: EdgeInsets.all(8.0),
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
               sliver: SliverGrid(
                 delegate: SliverChildBuilderDelegate((context, index) {
                   final tags = trendTagsState.visibleTrendTags;
-                  return GestureDetector(
-                    onTap: () {
-                      Navigator.of(context, rootNavigator: true).push(
-                        MaterialPageRoute(
-                          builder: (_) {
-                            return ResultPage(word: tags[index].tag);
-                          },
+                  return SearchTrendTile(
+                    url: tags[index].illust.imageUrls.squareMedium,
+                    label: tags[index].tag,
+                    translation: tags[index].translatedName,
+                    onTap: () =>
+                        Navigator.of(context, rootNavigator: true).push(
+                          MaterialPageRoute(
+                            builder: (_) =>
+                                ResultPage(word: tags[index].tag, scope: scope),
+                          ),
                         ),
-                      );
-                    },
-                    onLongPress: () {
-                      Navigator.of(context, rootNavigator: true).push(
-                        MaterialPageRoute(
-                          builder: (_) {
-                            return IllustLightingPage(
-                              id: tags[index].illust.id,
-                            );
-                          },
+                    onLongPress: () =>
+                        Navigator.of(context, rootNavigator: true).push(
+                          MaterialPageRoute(
+                            builder: (_) =>
+                                IllustLightingPage(id: tags[index].illust.id),
+                          ),
                         ),
-                      );
-                    },
-                    child: Card(
-                      clipBehavior: Clip.antiAlias,
-                      shape: const RoundedRectangleBorder(
-                        borderRadius: BorderRadius.all(Radius.circular(8.0)),
-                      ),
-                      child: Stack(
-                        children: <Widget>[
-                          PixivImage(
-                            tags[index].illust.imageUrls.squareMedium,
-                            fit: BoxFit.cover,
-                          ),
-                          Opacity(
-                            opacity: 0.4,
-                            child: Container(
-                              decoration: BoxDecoration(color: Colors.black),
-                            ),
-                          ),
-                          Align(
-                            child: Padding(
-                              padding: const EdgeInsets.all(2.0),
-                              child: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                children: <Widget>[
-                                  Text(
-                                    "#${tags[index].tag}",
-                                    textAlign: TextAlign.center,
-                                    style: TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 12,
-                                    ),
-                                  ),
-                                  if (tags[index].translatedName != null &&
-                                      tags[index].translatedName!.isNotEmpty)
-                                    Text(
-                                      tags[index].translatedName!,
-                                      textAlign: TextAlign.center,
-                                      style: TextStyle(
-                                        color: Colors.white,
-                                        fontSize: 10,
-                                      ),
-                                    ),
-                                ],
-                              ),
-                            ),
-                            alignment: Alignment.bottomCenter,
-                          ),
-                        ],
-                      ),
-                    ),
                   );
                 }, childCount: trendTagsState.visibleTrendTags.length),
                 gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                   crossAxisCount: rowCount,
+                  crossAxisSpacing: 12,
+                  mainAxisSpacing: 16,
+                  mainAxisExtent:
+                      (snapshot.maxWidth - 32 - (rowCount - 1) * 12) /
+                          rowCount +
+                      MediaQuery.textScalerOf(context).scale(40) +
+                      8,
                 ),
               ),
             ),
           SliverToBoxAdapter(
-            child: Container(
-              height: (MediaQuery.of(context).size.width / 3) - 16,
-            ),
+            child: Container(height: MediaQuery.paddingOf(context).bottom + 24),
           ),
         ],
       ),
@@ -474,38 +447,31 @@ class _SearchPageState extends ConsumerState<SearchPage>
     return GestureDetector(
       onLongPress: () {
         HapticUtil.heavy();
-        showDialog(
-          context: context,
-          builder: (context) {
-            return AlertDialog(
-              title: Text('${I18n.of(context).delete}?'),
-              actions: [
-                TextButton(
-                  onPressed: () {
-                    ref.read(tagHistoryStoreProvider.notifier).delete(f.id!);
-                    Navigator.of(context).pop();
-                  },
-                  child: Text(I18n.of(context).ok),
-                ),
-                TextButton(
-                  onPressed: () {
-                    Navigator.of(context).pop();
-                  },
-                  child: Text(I18n.of(context).cancel),
-                ),
-              ],
-            );
-          },
-        );
+        _showHistoryActions(f);
       },
       child: ActionChip(
+        avatar: f.pinned ? const Icon(Icons.push_pin, size: 16) : null,
         padding: EdgeInsets.all(0.0),
-        label: Text(f.name, style: TextStyle(fontSize: 12.0)),
+        label: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxWidth: MediaQuery.sizeOf(context).width - 100,
+          ),
+          child: Text(
+            f.name,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: Theme.of(context).textTheme.bodyMedium
+                ?.copyWith(fontWeight: f.pinned ? FontWeight.w600 : null),
+          ),
+        ),
         onPressed: () {
           Navigator.of(context, rootNavigator: true).push(
             MaterialPageRoute(
-              builder: (context) =>
-                  ResultPage(word: f.name, translatedName: f.translatedName),
+              builder: (context) => ResultPage(
+                word: f.name,
+                translatedName: f.translatedName,
+                scope: SearchScope.current.value,
+              ),
             ),
           );
         },
@@ -513,8 +479,140 @@ class _SearchPageState extends ConsumerState<SearchPage>
     );
   }
 
-  late TabController _tabController;
+  Future<void> _showHistoryActions(TagsPersist tag) async {
+    if (!mounted) return;
+    final action = await showDialog<_HistoryAction>(
+      context: context,
+      builder: (context) {
+        final t = I18n.of(context);
+        return AlertDialog(
+          title: Text(tag.name, maxLines: 2, overflow: TextOverflow.ellipsis),
+          contentPadding: const EdgeInsets.symmetric(vertical: 8.0),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                leading: Icon(
+                  tag.pinned ? Icons.push_pin_outlined : Icons.push_pin,
+                ),
+                title: Text(
+                  tag.pinned
+                      ? _historyText(context, zh: '取消置顶', en: 'Unpin')
+                      : _historyText(context, zh: '置顶', en: 'Pin'),
+                ),
+                onTap: () =>
+                    Navigator.of(context).pop(_HistoryAction.togglePin),
+              ),
+              ListTile(
+                leading: const Icon(Icons.edit_outlined),
+                title: Text(_historyText(context, zh: '编辑', en: 'Edit')),
+                onTap: () => Navigator.of(context).pop(_HistoryAction.edit),
+              ),
+              ListTile(
+                leading: const Icon(Icons.delete_outline),
+                title: Text(t.delete),
+                onTap: () => Navigator.of(context).pop(_HistoryAction.delete),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: Text(t.cancel),
+            ),
+          ],
+        );
+      },
+    );
+    if (!mounted || action == null) return;
+    switch (action) {
+      case _HistoryAction.togglePin:
+        await ref
+            .read(tagHistoryStoreProvider.notifier)
+            .setPinned(tag, !tag.pinned);
+      case _HistoryAction.edit:
+        await _editHistory(tag);
+      case _HistoryAction.delete:
+        await _confirmDeleteHistory(tag);
+    }
+  }
+
+  Future<void> _editHistory(TagsPersist tag) async {
+    if (!mounted) return;
+    var value = tag.name;
+    final result = await showDialog<String>(
+      context: context,
+      builder: (context) {
+        final t = I18n.of(context);
+        return AlertDialog(
+          title: Text(_historyText(context, zh: '编辑搜索词', en: 'Edit search')),
+          content: TextFormField(
+            key: const Key('history-edit-field'),
+            initialValue: tag.name,
+            autofocus: true,
+            textInputAction: TextInputAction.done,
+            decoration: InputDecoration(
+              hintText: _historyText(
+                context,
+                zh: '输入新的搜索词',
+                en: 'Enter a new search query',
+              ),
+            ),
+            onChanged: (text) => value = text,
+            onFieldSubmitted: (text) => Navigator.of(context).pop(text),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: Text(t.cancel),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(value),
+              child: Text(t.save),
+            ),
+          ],
+        );
+      },
+    );
+    if (!mounted || result == null) return;
+    await ref.read(tagHistoryStoreProvider.notifier).rename(tag, result);
+  }
+
+  Future<void> _confirmDeleteHistory(TagsPersist tag) async {
+    if (!mounted) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) {
+        return AlertDialog(
+          title: Text('${I18n.of(context).delete}?'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(true),
+              child: Text(I18n.of(context).ok),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: Text(I18n.of(context).cancel),
+            ),
+          ],
+        );
+      },
+    );
+    if (confirmed == true && tag.id != null && mounted) {
+      await ref.read(tagHistoryStoreProvider.notifier).delete(tag.id!);
+    }
+  }
 
   @override
   bool get wantKeepAlive => true;
+}
+
+enum _HistoryAction { togglePin, edit, delete }
+
+String _historyText(
+  BuildContext context, {
+  required String zh,
+  required String en,
+}) {
+  return Localizations.localeOf(context).languageCode == 'zh' ? zh : en;
 }

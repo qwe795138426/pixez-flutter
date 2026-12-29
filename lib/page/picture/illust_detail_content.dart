@@ -4,6 +4,7 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:pixez/component/selectable_html.dart';
+import 'package:pixez/component/gallery.dart';
 import 'package:pixez/component/selection_horizontal_scroll.dart';
 import 'package:pixez/er/leader.dart';
 import 'package:pixez/exts.dart';
@@ -39,15 +40,12 @@ class IllustDetailContent extends ConsumerStatefulWidget {
 }
 
 class _IllustDetailContentState extends ConsumerState<IllustDetailContent> {
-  late Illusts _illusts;
-
   late FocusNode _focusNode;
   String _selectedText = "";
 
   @override
   void initState() {
     _focusNode = FocusNode();
-    _illusts = widget.illusts;
     super.initState();
     supportTranslateCheck();
     widget.loadAbout();
@@ -60,34 +58,23 @@ class _IllustDetailContentState extends ConsumerState<IllustDetailContent> {
   }
 
   @override
-  void didUpdateWidget(covariant IllustDetailContent oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (widget.illusts.caption.isNotEmpty &&
-        widget.illusts.caption != oldWidget.illusts.caption) {
-      setState(() {
-        _illusts = widget.illusts;
-      });
-    }
-  }
-
-  @override
   Widget build(BuildContext context) {
+    final illusts = widget.illusts;
     final illustStoreState = ref.watch(
-      illustStoreProvider(widget.illusts.id, widget.illusts),
+      illustStoreProvider(illusts.id, illusts),
     );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        _buildInfoArea(context, _illusts),
-        _buildNameAvatar(context, _illusts),
-        _buildTagArea(context, _illusts),
-        _buildCaptionArea(_illusts, illustStoreState),
-        _buildCommentTextArea(context, _illusts),
-        Padding(
-          padding: const EdgeInsets.only(left: 16.0, right: 16.0, bottom: 4.0),
-          child: Text(I18n.of(context).about_picture),
-        ),
+        _buildInfoArea(context, illusts),
+        _buildNameAvatar(context, illusts),
+        _buildTagArea(context, illusts),
+        _buildMetrics(context, illusts),
+        _buildCaptionArea(illusts, illustStoreState),
+        _buildCommentTextArea(context, illusts),
+        const Divider(height: 24),
+        GallerySection(title: I18n.of(context).about_picture),
       ],
     );
   }
@@ -104,8 +91,7 @@ class _IllustDetailContentState extends ConsumerState<IllustDetailContent> {
             child: SelectionArea(
               child: Text(
                 data.title,
-                style: Theme.of(context).textTheme.bodyMedium!
-                    .copyWith(fontSize: 18),
+                style: Theme.of(context).textTheme.titleLarge,
               ),
             ),
           ),
@@ -128,91 +114,92 @@ class _IllustDetailContentState extends ConsumerState<IllustDetailContent> {
                 ),
               ),
             ),
-          SizedBox(height: 8.0),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.start,
-            children: <Widget>[
-              Icon(
-                Icons.remove_red_eye,
-                color: Theme.of(context).colorScheme.onSurface,
-                size: 12,
-              ),
-              Padding(
-                padding: const EdgeInsets.only(left: 2.0),
-                child: Text(
-                  data.totalView.toString(),
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: Theme.of(context).colorScheme.onSurface,
-                  ),
-                ),
-              ),
-              Container(width: 4.0),
-              Icon(
-                Icons.favorite,
-                color: Theme.of(context).colorScheme.onSurface,
-                size: 12.0,
-              ),
-              Padding(
-                padding: const EdgeInsets.only(left: 2.0),
-                child: Text(
-                  "${data.totalBookmarks}",
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: Theme.of(context).colorScheme.onSurface,
-                  ),
-                ),
-              ),
-              Container(width: 4.0),
-              Icon(
-                Icons.timelapse_rounded,
-                color: Theme.of(context).colorScheme.onSurface,
-                size: 12.0,
-              ),
-              Padding(
-                padding: const EdgeInsets.only(left: 2.0),
-                child: Text(
-                  data.createDate.toShortTime(),
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: Theme.of(context).colorScheme.onSurface,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          SizedBox(height: 8),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.start,
-            children: <Widget>[
-              Container(
-                child: Text(
-                  I18n.of(context).illust_id,
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: Theme.of(context).colorScheme.onSurface,
-                  ),
-                ),
-              ),
-              Container(width: 4.0),
-              colorText(data.id.toString(), context),
-              Container(width: 10.0),
-              Container(
-                child: Text(
-                  I18n.of(context).pixel,
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: Theme.of(context).colorScheme.onSurface,
-                  ),
-                ),
-              ),
-              Container(width: 4.0),
-              colorText("${data.width}x${data.height}", context),
-            ],
-          ),
-          SizedBox(height: 8),
+          const SizedBox(height: 8),
         ],
       ),
+    );
+  }
+
+  Widget _buildMetrics(BuildContext context, Illusts data) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            spacing: 16,
+            runSpacing: 6,
+            children: [
+              _metric(Icons.visibility_outlined, data.totalView.toString()),
+              _metric(Icons.favorite_border, data.totalBookmarks.toString()),
+              _metric(Icons.schedule, data.createDate.toShortTime()),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 16,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Flexible(
+                    child: colorText(
+                      '${I18n.of(context).illust_id} ${data.id}',
+                      context,
+                    ),
+                  ),
+                  IconButton(
+                    tooltip:
+                        '${I18n.of(context).copy} ${I18n.of(context).illust_id}',
+                    icon: const Icon(Icons.copy, size: 16),
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    onPressed: () async {
+                      final t = I18n.of(context);
+                      var message = t.copied_to_clipboard;
+                      try {
+                        await Clipboard.setData(
+                          ClipboardData(text: data.id.toString()),
+                        );
+                      } on PlatformException {
+                        message = t.failed;
+                      }
+                      if (!context.mounted || widget.illusts.id != data.id)
+                        return;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          duration: const Duration(seconds: 1),
+                          content: Text(message),
+                        ),
+                      );
+                    },
+                  ),
+                ],
+              ),
+              colorText('${data.width} × ${data.height}', context),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _metric(IconData icon, String value) {
+    final theme = Theme.of(context);
+    final color = theme.colorScheme.onSurfaceVariant;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(icon, size: 16, color: color),
+        const SizedBox(width: 5),
+        Flexible(
+          child: Text(
+            value,
+            style: theme.textTheme.bodySmall?.copyWith(color: color),
+          ),
+        ),
+      ],
     );
   }
 
@@ -220,10 +207,8 @@ class _IllustDetailContentState extends ConsumerState<IllustDetailContent> {
     return SelectionArea(
       child: Text(
         text,
-        style: TextStyle(
-          color: Theme.of(context).colorScheme.secondary,
-          fontSize: 12,
-        ),
+        style: Theme.of(context).textTheme.bodySmall
+            ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
       ),
     );
   }
@@ -307,14 +292,10 @@ class _IllustDetailContentState extends ConsumerState<IllustDetailContent> {
     return Container(
       margin: EdgeInsets.only(top: 4),
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 6.0, horizontal: 14),
+        padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 16),
         child: Container(
-          decoration: BoxDecoration(
-            color: Theme.of(context).colorScheme.onInverseSurface,
-            borderRadius: BorderRadius.all(Radius.circular(16)),
-          ),
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 16),
+            padding: const EdgeInsets.symmetric(vertical: 4),
             child: Container(
               width: double.infinity,
               child: SelectionArea(
@@ -383,10 +364,10 @@ class _IllustDetailContentState extends ConsumerState<IllustDetailContent> {
           },
           child: Center(
             child: Padding(
-              padding: const EdgeInsets.only(top: 8.0, bottom: 8.0),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                mainAxisSize: MainAxisSize.min,
+              padding: const EdgeInsets.symmetric(vertical: 16),
+              child: Wrap(
+                alignment: WrapAlignment.center,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   Icon(
                     Icons.comment,
@@ -501,10 +482,10 @@ class _IllustDetailContentState extends ConsumerState<IllustDetailContent> {
         );
       },
       child: Container(
-        height: 25,
-        padding: const EdgeInsets.symmetric(horizontal: 14),
+        constraints: const BoxConstraints(minHeight: 48),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
         decoration: BoxDecoration(
-          color: Theme.of(context).colorScheme.secondaryContainer,
+          color: Theme.of(context).colorScheme.surfaceContainerLow,
           borderRadius: const BorderRadius.all(Radius.circular(12.5)),
         ),
         child: Column(
@@ -531,7 +512,7 @@ class _IllustDetailContentState extends ConsumerState<IllustDetailContent> {
                 ],
                 style: Theme.of(context).textTheme.titleSmall!.copyWith(
                   color: Theme.of(context).colorScheme.primary,
-                  fontSize: 12,
+                  fontSize: Theme.of(context).textTheme.bodySmall?.fontSize,
                 ),
               ),
             ),
@@ -557,81 +538,82 @@ class _IllustDetailContentState extends ConsumerState<IllustDetailContent> {
     // Same key as UsersPage uses so follow state stays in sync across pages.
     final userProvider = userStoreProvider(illust.user.id, null);
     final userState = ref.watch(userProvider);
-    return InkWell(
-      onTap: () async {
-        await _push2UserPage(context, illust, userProvider);
-      },
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.start,
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: <Widget>[
-          Padding(
-            child: Hero(
-              tag:
-                  illust.user.profileImageUrls.medium +
-                  this.hashCode.toString(),
-              child: PainterAvatar(
-                url: illust.user.profileImageUrls.medium,
-                id: illust.user.id,
-                size: Size(32, 32),
-                onTap: () async {
-                  await Leader.push(
-                    context,
-                    UsersPage(
-                      id: illust.user.id,
-                      heroTag: this.hashCode.toString(),
-                    ),
-                  );
-                  illust.user.isFollowed = ref.read(userProvider).isFollow;
-                },
-              ),
+    Future<void> open() => _push2UserPage(context, illust, userProvider);
+    final avatar = Hero(
+      tag: illust.user.profileImageUrls.medium + hashCode.toString(),
+      child: PainterAvatar(
+        url: illust.user.profileImageUrls.medium,
+        id: illust.user.id,
+        size: const Size(32, 32),
+        onTap: open,
+      ),
+    );
+    final name = Expanded(
+      child: Hero(
+        tag: illust.user.name + hashCode.toString(),
+        child: SelectionArea(
+          child: Text(
+            illust.user.name,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: Theme.of(context).textTheme.bodyMedium,
+          ),
+        ),
+      ),
+    );
+    final follow = UserFollowButton(
+      id: illust.user.id,
+      followed: userState.user == null
+          ? (illust.user.isFollowed ?? false)
+          : userState.isFollow,
+      onPressed: () =>
+          ref.read(userProvider.notifier).follow(source: illust.user),
+      onConfirm: (follow, restrict) => ref
+          .read(userProvider.notifier)
+          .followWithRestrict(follow, restrict, source: illust.user),
+    );
+    return Padding(
+      padding: const EdgeInsets.symmetric(
+        horizontal: Gallery.gutter,
+        vertical: 8,
+      ),
+      child: LayoutBuilder(
+        builder: (context, box) {
+          // Reserve the longer label even when not following, so toggling
+          // follow cannot shift the author or push the action off-screen.
+          final t = I18n.of(context);
+          final label = TextPainter(
+            text: TextSpan(
+              text: '${t.follow}\n${t.followed}',
+              style: DefaultTextStyle.of(context).style
+                  .copyWith(fontSize: 14, fontWeight: FontWeight.w400),
             ),
-            padding: EdgeInsets.only(left: 16.0),
-          ),
-          Expanded(
-            child: Padding(
-              padding: EdgeInsets.all(12.0),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisAlignment: MainAxisAlignment.start,
-                children: <Widget>[
-                  Hero(
-                    tag: illust.user.name + this.hashCode.toString(),
-                    child: SelectionArea(
-                      child: GestureDetector(
-                        onTap: () {
-                          _push2UserPage(context, illust, userProvider);
-                        },
-                        child: Text(
-                          illust.user.name,
-                          style: TextStyle(
-                            fontSize: 14,
-                            color: Theme.of(context).textTheme.bodySmall!.color,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
+            textDirection: Directionality.of(context),
+            textScaler: MediaQuery.textScalerOf(context),
+          )..layout();
+          final narrow = box.maxWidth < 120 + 30 + label.width;
+          label.dispose();
+          final author = InkWell(
+            onTap: open,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: Gallery.touch),
+              child: Row(children: [avatar, const SizedBox(width: 8), name]),
             ),
-          ),
-          UserFollowButton(
-            id: illust.user.id,
-            followed: userState.isFollow || (illust.user.isFollowed ?? false),
-            onPressed: () async {
-              await ref.read(userProvider.notifier).follow();
-              illust.user.isFollowed = ref.read(userProvider).isFollow;
-            },
-            onConfirm: (follow, restrict) {
-              ref
-                  .read(userProvider.notifier)
-                  .followWithRestrict(follow, restrict);
-              illust.user.isFollowed = ref.read(userProvider).isFollow;
-            },
-          ),
-          SizedBox(width: 12),
-        ],
+          );
+          if (narrow) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [author, const SizedBox(height: 4), follow],
+            );
+          }
+          return Row(
+            children: [
+              Expanded(child: author),
+              const SizedBox(width: 8),
+              follow,
+            ],
+          );
+        },
       ),
     );
   }

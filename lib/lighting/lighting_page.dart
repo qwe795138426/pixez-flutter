@@ -14,34 +14,27 @@
  *
  */
 
-import 'dart:math';
-
 import 'package:easy_refresh/easy_refresh.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pixez/component/illust_card.dart';
+import 'package:pixez/component/content_feedback.dart';
+import 'package:pixez/component/gallery.dart';
+import 'package:pixez/lighting/gallery_columns.dart';
 import 'package:pixez/component/pixez_default_header.dart';
 import 'package:pixez/constants.dart';
-import 'package:pixez/exts.dart';
+import 'package:pixez/lighting/feed_filter.dart';
 import 'package:pixez/i18n.dart';
 import 'package:pixez/lighting/lighting_store.dart';
 import 'package:pixez/models/illust.dart';
-import 'package:pixez/store/mute_store.dart';
+
 import 'package:pixez/store/user_setting.dart';
 import 'package:waterfall_flow/waterfall_flow.dart';
 
-class WaterFallLoading extends StatefulWidget {
-  const WaterFallLoading({Key? key}) : super(key: key);
-
+class WaterFallLoading extends StatelessWidget {
+  const WaterFallLoading({super.key});
   @override
-  State<WaterFallLoading> createState() => _WaterFallLoadingState();
-}
-
-class _WaterFallLoadingState extends State<WaterFallLoading> {
-  @override
-  Widget build(BuildContext context) {
-    return Container(child: Center(child: CircularProgressIndicator()));
-  }
+  Widget build(BuildContext context) => const ContentLoading();
 }
 
 class LightingList extends ConsumerStatefulWidget {
@@ -72,7 +65,8 @@ class _LightingListState extends ConsumerState<LightingList> {
   late final String _tag = '${identityHashCode(this)}';
   late bool _isNested;
   late ScrollController _scrollController;
-  late bool _ai;
+  final _filter = FeedFilter();
+  bool _started = false;
 
   LightingStore get _store => ref.read(lightingStoreProvider(_tag).notifier);
   LightingState get _storeState => ref.read(lightingStoreProvider(_tag));
@@ -87,9 +81,10 @@ class _LightingListState extends ConsumerState<LightingList> {
 
   _updateSource() async {
     await _store.update(widget.source);
-    if (!_isNested &&
+    if (mounted &&
+        !_isNested &&
         _storeState.errorMessage == null &&
-        !_storeState.iStores.isEmpty &&
+        _storeState.iStores.isNotEmpty &&
         _scrollController.hasClients) {
       _scrollController.position.jumpTo(0.0);
     }
@@ -97,7 +92,6 @@ class _LightingListState extends ConsumerState<LightingList> {
 
   @override
   void initState() {
-    _ai = widget.ai ?? false;
     _isNested = widget.isNested ?? false;
     _scrollController = widget.scrollController ?? ScrollController();
     _refreshController = EasyRefreshController(
@@ -106,7 +100,11 @@ class _LightingListState extends ConsumerState<LightingList> {
     );
     super.initState();
     _store.easyRefreshController = _refreshController;
-    Future.microtask(() => _store.bind(widget.source, portal: widget.portal));
+    Future.microtask(() {
+      if (!mounted) return;
+      _started = true;
+      _store.bind(widget.source, portal: widget.portal);
+    });
   }
 
   @override
@@ -118,107 +116,90 @@ class _LightingListState extends ConsumerState<LightingList> {
     super.dispose();
   }
 
-  bool backToTopVisible = false;
+  late final EasyRefreshController _refreshController;
 
   @override
   Widget build(BuildContext context) {
     final state = ref.watch(lightingStoreProvider(_tag));
-    // Mute-filtering with hateByUser reads mute/userSetting state: watch it
-    // so the list rebuilds when the filters change.
-    ref.watch(muteStoreProvider);
-    return Container(child: _buildContent(context, state));
-  }
-
-  late EasyRefreshController _refreshController;
-
-  Widget _buildWithoutHeader(
-    context,
-    LightingState state,
-    List<Illusts> illusts,
-  ) {
-    return NotificationListener<ScrollNotification>(
-      onNotification: (ScrollNotification notification) {
-        if (widget.isNested == true) {
-          return true;
-        }
-        ScrollMetrics metrics = notification.metrics;
-        if (backToTopVisible == metrics.atEdge && mounted) {
-          setState(() {
-            backToTopVisible = !backToTopVisible;
-          });
-        }
-        return true;
-      },
-      child: EasyRefresh.builder(
-        controller: _refreshController,
-        header: PixezDefault.header(context),
-        footer: PixezDefault.footer(context),
-        scrollController: _scrollController,
-        onRefresh: () {
-          _store.fetch(force: true);
-        },
-        onLoad: () {
-          _store.fetchNext();
-        },
-        childBuilder: (context, physics) => WaterfallFlow.builder(
-          physics: physics,
-          controller: widget.isNested ?? false ? null : _scrollController,
-          padding: EdgeInsets.all(5.0),
-          itemCount: illusts.length,
-          itemBuilder: (context, index) {
-            return _buildItem(illusts, index);
-          },
-          gridDelegate: _buildGridDelegate(),
-        ),
-      ),
+    final settings = ref.watch(userSettingProvider);
+    final works = _filter.visible(
+      ref,
+      state.iStores,
+      ai: widget.ai ?? false,
+      filter: widget.filter,
     );
-  }
-
-  List<Illusts> _filteredIllusts(LightingState state) {
-    return state.iStores.where((element) {
-      if (element.hateByUser(ai: _ai)) return false;
-      if (widget.filter != null && !widget.filter!(element)) {
-        return false;
-      }
-      return true;
-    }).toList();
-  }
-
-  Widget _buildContent(context, LightingState state) {
-    return state.errorMessage != null
-        ? _buildErrorContent(context, state)
-        : state.iStores.isNotEmpty
-        ? (widget.header != null
-              ? _buildWithHeader(context, state)
-              : _buildWithoutHeader(context, state, _filteredIllusts(state)))
-        : Container(child: state.refreshing ? WaterFallLoading() : Container());
-  }
-
-  Widget _buildErrorContent(context, LightingState state) {
-    final errorText = _buildErrorText(context, state);
-    return Container(
-      child: Column(
-        mainAxisSize: MainAxisSize.max,
-        mainAxisAlignment: MainAxisAlignment.center,
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: <Widget>[
-          Container(height: 50),
-          Padding(
-            padding: const EdgeInsets.all(8.0),
-            child: Text(
-              ':(',
-              style: Theme.of(context).textTheme.headlineMedium,
+    return LayoutBuilder(
+      builder: (context, box) {
+        final columns = galleryColumns(
+          settings,
+          MediaQuery.orientationOf(context),
+          box.maxWidth - 24,
+        );
+        return NotificationListener<ScrollNotification>(
+          onNotification: (_) => true,
+          child: EasyRefresh.builder(
+            controller: _refreshController,
+            scrollController: _scrollController,
+            header: PixezDefault.header(context),
+            footer: PixezDefault.footer(
+              context,
+              position: IndicatorPosition.locator,
+              preload: true,
+            ),
+            onRefresh: () => _store.fetch(force: true),
+            onLoad: () => _store.fetchNext(),
+            childBuilder: (context, physics) => CustomScrollView(
+              scrollCacheExtent: ScrollCacheExtent.pixels(
+                PixezDefault.feedExtent(context),
+              ),
+              controller: _isNested ? null : _scrollController,
+              physics: physics,
+              slivers: [
+                if (widget.header case final header?)
+                  SliverToBoxAdapter(child: header),
+                if (state.errorMessage != null || works.isEmpty)
+                  SliverFillRemaining(
+                    hasScrollBody: false,
+                    child: !_started || state.refreshing
+                        ? const WaterFallLoading()
+                        : ContentFeedback(
+                            message: state.errorMessage != null
+                                ? _buildErrorText(context, state)
+                                : null,
+                            onRetry: state.errorMessage != null
+                                ? () => _store.fetch(force: true)
+                                : null,
+                          ),
+                  )
+                else
+                  SliverPadding(
+                    padding: EdgeInsets.fromLTRB(
+                      12,
+                      4,
+                      12,
+                      MediaQuery.paddingOf(context).bottom + Gallery.gap,
+                    ),
+                    sliver: SliverWaterfallFlow(
+                      gridDelegate:
+                          SliverWaterfallFlowDelegateWithFixedCrossAxisCount(
+                            crossAxisCount: columns,
+                          ),
+                      delegate: SliverChildBuilderDelegate(
+                        (_, index) => IllustCard(
+                          illusts: works[index],
+                          lightingStoreTag: _tag,
+                          illustsList: works,
+                        ),
+                        childCount: works.length,
+                      ),
+                    ),
+                  ),
+                const FooterLocator.sliver(),
+              ],
             ),
           ),
-          TextButton(
-            onPressed: () {
-              _store.fetch(force: true);
-            },
-            child: Text(I18n.of(context).retry),
-          ),
-          Padding(padding: const EdgeInsets.all(16.0), child: Text(errorText)),
-        ],
-      ),
+        );
+      },
     );
   }
 
@@ -228,93 +209,5 @@ class _LightingListState extends ConsumerState<LightingList> {
         ? '${I18n.of(context).error_400_hint}\n $errorMessage'
         : '$errorMessage';
     return '(${Constants.tagName}) $message';
-  }
-
-  Widget _buildWithHeader(BuildContext context, LightingState state) {
-    final illusts = _filteredIllusts(state);
-    return NotificationListener<ScrollNotification>(
-      onNotification: (ScrollNotification notification) {
-        ScrollMetrics metrics = notification.metrics;
-        if (backToTopVisible == metrics.atEdge && mounted) {
-          setState(() {
-            backToTopVisible = !backToTopVisible;
-          });
-        }
-        return true;
-      },
-      child: EasyRefresh.builder(
-        controller: _refreshController,
-        scrollController: _scrollController,
-        header: PixezDefault.header(context),
-        footer: PixezDefault.footer(
-          context,
-          position: IndicatorPosition.locator,
-        ),
-        onRefresh: () {
-          _store.fetch(force: true);
-        },
-        onLoad: () {
-          _store.fetchNext();
-        },
-        childBuilder: ((context, physics) {
-          return CustomScrollView(
-            physics: physics,
-            controller: widget.isNested ?? false ? null : _scrollController,
-            slivers: [
-              SliverToBoxAdapter(child: Container(child: widget.header)),
-              SliverWaterfallFlow(
-                gridDelegate: _buildGridDelegate(),
-                delegate: SliverChildBuilderDelegate((
-                  BuildContext context,
-                  int index,
-                ) {
-                  return _buildItem(illusts, index);
-                }, childCount: illusts.length),
-              ),
-              const FooterLocator.sliver(),
-            ],
-          );
-        }),
-      ),
-    );
-  }
-
-  SliverWaterfallFlowDelegate _buildGridDelegate() {
-    final userSetting = ref.watch(userSettingProvider);
-    var count = 2;
-    if (MediaQuery.of(context).orientation == Orientation.portrait
-        ? userSetting.crossAdapt
-        : userSetting.hCrossAdapt) {
-      count = _buildSliderValue();
-    } else {
-      count = (MediaQuery.of(context).orientation == Orientation.portrait)
-          ? userSetting.crossCount
-          : userSetting.hCrossCount;
-    }
-    return SliverWaterfallFlowDelegateWithFixedCrossAxisCount(
-      crossAxisCount: count,
-    );
-  }
-
-  int _buildSliderValue() {
-    final userSetting = ref.watch(userSettingProvider);
-    final currentValue =
-        (MediaQuery.of(context).orientation == Orientation.portrait
-                ? userSetting.crossAdapterWidth
-                : userSetting.hCrossAdapterWidth)
-            .toDouble();
-    var nowAdaptWidth = max(currentValue, 50.0);
-    nowAdaptWidth = min(nowAdaptWidth, 2160.0);
-    final screenWidth = MediaQuery.of(context).size.width;
-    final result = max(screenWidth / nowAdaptWidth, 1.0).toInt();
-    return result;
-  }
-
-  Widget _buildItem(List<Illusts> illusts, int index) {
-    return IllustCard(
-      illusts: illusts[index],
-      lightingStoreTag: _tag,
-      illustsList: illusts,
-    );
   }
 }
