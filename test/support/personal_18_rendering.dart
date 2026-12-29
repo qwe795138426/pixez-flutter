@@ -71,24 +71,33 @@ class P18Rendering {
     await loader.load();
     // Font assets are not automatically loaded by flutter test.
     for (final entry in {
-      'MaterialIcons':
-          'packages/material_ui/src/assets/fonts/MaterialIcons-Regular.otf',
+      'MaterialIcons': 'fonts/MaterialIcons-Regular.otf',
       'iconfont': 'assets/fonts/iconfont.ttf',
     }.entries) {
-      final font = FontLoader(entry.key);
+      ByteData data;
       try {
-        font.addFont(rootBundle.load(entry.value));
-        await font.load();
+        data = await rootBundle.load(entry.value);
       } on FlutterError {
         if (entry.key != 'MaterialIcons') rethrow;
-        final sdkFont = File(
-          '${Platform.environment['HOME']}/.local/share/pixez-build/flutter/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf',
+        final env = Platform.environment;
+        final roots = [
+          if (env['FLUTTER_ROOT'] case final String root when root.isNotEmpty)
+            root,
+          if (env['RUNNER_TEMP'] case final String temp when temp.isNotEmpty)
+            '$temp/flutter',
+        ];
+        final fonts = roots.map(
+          (root) => File(
+            '$root/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf',
+          ),
         );
-        final data = await sdkFont.readAsBytes();
-        await (FontLoader(
-          'MaterialIcons',
-        )..addFont(Future.value(ByteData.sublistView(data)))).load();
+        final file = fonts.where((file) => file.existsSync()).firstOrNull;
+        if (file == null) rethrow;
+        data = ByteData.sublistView(await file.readAsBytes());
       }
+      if (data.lengthInBytes == 0) throw StateError('Empty font: ${entry.key}');
+      final font = FontLoader(entry.key)..addFont(Future.value(data));
+      await font.load();
     }
   }
 
@@ -293,7 +302,7 @@ class P18Rendering {
             'offline': fixtures.audit,
             'notes': notes,
             'command':
-                '~/.local/share/pixez-build/flutter/bin/flutter test --no-pub -r expanded --dart-define=PIXEZ_P18_CAPTURE=true --dart-define=PIXEZ_P18_OUTPUT=$p18OutputDirectory test/personal_18_render_test.dart',
+                'flutter test --no-pub -r expanded --dart-define=PIXEZ_P18_CAPTURE=true --dart-define=PIXEZ_P18_OUTPUT=$p18OutputDirectory test/personal_18_render_test.dart',
           }),
           flush: true,
         );

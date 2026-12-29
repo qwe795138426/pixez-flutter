@@ -2,6 +2,7 @@ import 'package:bot_toast/bot_toast.dart';
 import 'package:dio/dio.dart';
 import 'package:file/file.dart' show File;
 import 'package:file/memory.dart';
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter/services.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -147,6 +148,20 @@ void main() {
     }
   });
 
+  // setUp starts the serialized settings queue outside FakeAsync. Keep its
+  // continuations on the real event loop across widget tests and teardown.
+  Future<void> switchSource(WidgetTester tester, String source) async {
+    final stage = source == _mirror ? 'mirror' : 'original';
+    debugPrint('image_entry_cache: switching to $stage');
+    final switched = await tester.runAsync(() async {
+      await settings.setPictureSource(source);
+      return true;
+    });
+    expect(switched, isTrue, reason: 'setPictureSource failed: $stage');
+    expect(appContainer.read(userSettingProvider).pictureSource, source);
+    debugPrint('image_entry_cache: switched to $stage');
+  }
+
   Future<void> frames(WidgetTester tester) async {
     for (var i = 0; i < 12; i++) {
       await tester.pump(const Duration(milliseconds: 100));
@@ -254,7 +269,7 @@ void main() {
         await accounts.select(1);
         await frames(tester);
         await verify(_host, 4);
-        await settings.setPictureSource(_mirror);
+        await switchSource(tester, _mirror);
         await frames(tester);
         await verify(_mirror, 6);
         expect(saves.length, 6);
@@ -287,10 +302,10 @@ void main() {
       await accounts.select(1);
       await frames(tester);
       await verify(32);
-      await settings.setPictureSource(_mirror);
+      await switchSource(tester, _mirror);
       await frames(tester);
       await verify(33);
-      await settings.setPictureSource('i.pximg.net');
+      await switchSource(tester, 'i.pximg.net');
       await accounts.select(0);
       await frames(tester);
       await verify(31);
@@ -328,12 +343,12 @@ void main() {
       await saving;
       await show(url, 33);
       await store.saveImage(art(url));
-      await settings.setPictureSource(_mirror);
+      await switchSource(tester, _mirror);
       await frames(tester);
       await store.saveImage(art(url));
       await store.saveImage(art(other));
       expect(fetcher.queue, hasLength(4));
-      await settings.setPictureSource('i.pximg.net');
+      await switchSource(tester, 'i.pximg.net');
       await accounts.select(0);
       await frames(tester);
       for (final task in fetcher.queue) {
@@ -344,7 +359,7 @@ void main() {
       }
       expect(saves, [_png(32), _png(33), _png(34), _png(35)]);
       await accounts.select(1);
-      await settings.setPictureSource(_mirror);
+      await switchSource(tester, _mirror);
       await show(other, 35);
       expect(calls, [
         '$_host/preview/p0.png?v=1',

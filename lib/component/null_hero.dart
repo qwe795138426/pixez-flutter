@@ -146,6 +146,8 @@ class _NullHeroState extends State<NullHero> {
 
   @override
   Widget build(BuildContext context) {
+    // Only a dedicated cover reserves image geometry without a Hero flight.
+    if (widget.tag == null && widget._cover == null) return widget.child;
     final ratio = widget.aspectRatio;
     final hasRatio = ratio != null && ratio.isFinite && ratio > 0;
     final image = _preview == null || !hasRatio
