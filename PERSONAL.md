@@ -1,4 +1,4 @@
-# PixEz Android — Personal 27 (2026-12-30)
+# PixEz Android — Personal 28 (2026-12-30)
 
 This is a modified personal fork, not an upstream release. Based on PixEz
 `869b185b0af98a782643e1fc3fed2ef87b33d9ad`. Changes include the Android

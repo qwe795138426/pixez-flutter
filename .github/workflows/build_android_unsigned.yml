@@ -2,9 +2,7 @@ name: Build Android (unsigned)
 on:
   push:
     branches:
-      - ci/pixez-android-unsigned
-      - ci/pixez-personal27
-  workflow_dispatch:
+      - ci/pixez-personal28
 
 permissions:
   contents: read
@@ -17,9 +15,8 @@ jobs:
   build:
     if: >-
       github.repository == 'qwe795138426/pixez-flutter' &&
-      (github.ref == 'refs/heads/ci/pixez-android-unsigned' ||
-       (github.event_name == 'push' && !github.event.deleted &&
-        github.ref == 'refs/heads/ci/pixez-personal27'))
+      github.event_name == 'push' && !github.event.deleted &&
+      github.ref == 'refs/heads/ci/pixez-personal28'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -72,7 +69,14 @@ jobs:
           dart run build_runner build
 
       - name: Run Flutter regression tests
-        run: flutter test --no-pub --reporter expanded
+        run: flutter test --no-pub --reporter expanded --coverage
+
+      - name: Report Flutter line coverage
+        if: always()
+        run: |
+          if test -s coverage/lcov.info; then
+            awk -F'[:,]' '/^DA:/ {total++; if ($3 > 0) hit++} END {if (total) printf "Covered lines: %d/%d (%.2f%%)\n", hit, total, 100*hit/total}' coverage/lcov.info
+          fi
 
       - name: Build unsigned release APKs
         run: |
@@ -102,10 +106,8 @@ jobs:
             "$aapt" dump badging "$apk" > "$badging"
             grep -Fxq "native-code: '$abi'" "$badging"
             case "$GITHUB_REF" in
-              refs/heads/ci/pixez-personal27)
-                grep -Eq "^package: name='com[.]perol[.]pixez' versionCode='10010178' versionName='0[.]9[.]115 Personal 27'( |$)" "$badging" ;;
-              refs/heads/ci/pixez-android-unsigned)
-                grep -Eq "^package: name='com[.]perol[.]pixez' versionCode='[1-9][0-9]*'" "$badging" ;;
+              refs/heads/ci/pixez-personal28)
+                grep -Eq "^package: name='com[.]perol[.]pixez' versionCode='10010179' versionName='0[.]9[.]115 Personal 28'( |$)" "$badging" ;;
               *) exit 1 ;;
             esac
             "$zipalign" -c -P 16 4 "$apk"
