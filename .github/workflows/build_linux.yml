@@ -2,6 +2,10 @@ name: Build Linux
 
 on:
   push:
+    branches-ignore:
+      - ci/pixez-android-unsigned
+    tags:
+      - "**"
   pull_request:
   workflow_dispatch:
 

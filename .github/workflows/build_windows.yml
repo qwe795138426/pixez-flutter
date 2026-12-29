@@ -2,6 +2,10 @@ name: Build Windows
 
 on:
   push:
+    branches-ignore:
+      - ci/pixez-android-unsigned
+    tags:
+      - "**"
   pull_request: 
   workflow_dispatch:
 

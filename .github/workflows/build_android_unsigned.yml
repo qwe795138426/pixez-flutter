@@ -1,0 +1,121 @@
+name: Build Android (unsigned)
+on:
+  push:
+    branches:
+      - ci/pixez-android-unsigned
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pixez-android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    if: github.repository == 'qwe795138426/pixez-flutter' && github.ref == 'refs/heads/ci/pixez-android-unsigned'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      FLUTTER_VERSION: '3.50.3'
+      FLUTTER_SHA256: 2e33e549e2dc61593bad95296ca55da2bae072c2d84e9c010d80a982037364ce
+      RUSTUP_TOOLCHAIN: '1.98.1'
+      ANDROID_BUILD_TOOLS: '36.0.0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install pinned Flutter archive
+        run: |
+          curl -fsSL --retry 3 "https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_${FLUTTER_VERSION}-stable.tar.xz" -o "$RUNNER_TEMP/flutter.tar.xz"
+          printf '%s  %s\n' "$FLUTTER_SHA256" "$RUNNER_TEMP/flutter.tar.xz" | sha256sum -c -
+          tar -xJf "$RUNNER_TEMP/flutter.tar.xz" -C "$RUNNER_TEMP"
+          rm "$RUNNER_TEMP/flutter.tar.xz"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+
+      - name: Install Android and native test dependencies
+        run: |
+          sdkmanager --install 'platforms;android-37.0' "build-tools;$ANDROID_BUILD_TOOLS" 'ndk;28.2.13676358'
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          rustup target add --toolchain "$RUSTUP_TOOLCHAIN" aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+          flutter --version
+          rustc --version
+          df -h "$RUNNER_TEMP"
+
+      - name: Restore dependencies and generate code
+        run: |
+          flutter pub get --no-example --enforce-lockfile
+          (
+            cd plugins/rhttp/rhttp
+            flutter pub get --no-example
+            dart run build_runner build
+          )
+          dart run build_runner build
+
+      - name: Run Flutter regression tests
+        run: flutter test --no-pub --reporter expanded
+
+      - name: Build unsigned release APKs
+        run: |
+          # Release signing is enabled by the app only if this local file exists.
+          test ! -e android/key.properties
+          flutter build apk --release --no-pub --split-per-abi --target-platform android-arm,android-arm64,android-x64
+
+      - name: Verify and prepare APKs for local signing
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          aapt="$sdk/build-tools/$ANDROID_BUILD_TOOLS/aapt"
+          apksigner="$sdk/build-tools/$ANDROID_BUILD_TOOLS/apksigner"
+          test -x "$aapt" && test -x "$apksigner"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          mkdir dist
+          printf 'commit=%s\nworkflow_run=%s\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" > dist/BUILD_INFO.txt
+          flutter --version >> dist/BUILD_INFO.txt
+          for abi in armeabi-v7a arm64-v8a x86_64; do
+            apk="build/app/outputs/flutter-apk/app-$abi-release.apk"
+            test -s "$apk"
+            "$aapt" dump badging "$apk" > "$RUNNER_TEMP/pixez-$abi-badging.txt"
+            grep -q "^package: name='com.perol.pixez'" "$RUNNER_TEMP/pixez-$abi-badging.txt"
+            grep -q "versionCode='[1-9][0-9]*'" "$RUNNER_TEMP/pixez-$abi-badging.txt"
+            if "$apksigner" verify "$apk"; then
+              echo "Unexpected signed release: $apk" >&2
+              exit 1
+            fi
+            python3 - "$apk" "$abi" <<'PY'
+          import sys
+          import zipfile
+          apk, abi = sys.argv[1:]
+          with zipfile.ZipFile(apk) as z:
+              names = set(z.namelist())
+              assert z.testzip() is None, "invalid APK ZIP"
+              assert {f"lib/{abi}/libapp.so", f"lib/{abi}/libflutter.so"} <= names, "wrong native ABI"
+              other = {name.split("/")[1] for name in names if name.startswith("lib/") and name.endswith(".so")}
+              assert other == {abi}, f"unexpected ABI(s): {other}"
+              assert not any(name.upper().startswith("META-INF/") and name.upper().endswith((".RSA", ".DSA", ".EC")) for name in names), "signed JAR entry"
+          # APK Signature Scheme v2/v3 stores the magic before the ZIP central directory.
+          with open(apk, "rb") as f, zipfile.ZipFile(apk) as z:
+              f.seek(z.start_dir - 16)
+              assert f.read(16) != b"APK Sig Block 42", "unexpected APK signature block"
+          PY
+            cp "$apk" "dist/pixez-$abi-unsigned.apk"
+            head -n 1 "$RUNNER_TEMP/pixez-$abi-badging.txt" >> dist/BUILD_INFO.txt
+          done
+          (cd dist && sha256sum *.apk BUILD_INFO.txt > SHA256SUMS)
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: pixez-android-unsigned-${{ github.sha }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
