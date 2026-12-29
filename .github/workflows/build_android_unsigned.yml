@@ -42,7 +42,12 @@ jobs:
 
       - name: Install Android and native test dependencies
         run: |
-          sdkmanager --install 'platforms;android-37.0' "build-tools;$ANDROID_BUILD_TOOLS" 'ndk;28.2.13676358'
+          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          sdkmanager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$sdkmanager" || { echo "Preinstalled sdkmanager not found: $sdkmanager" >&2; exit 1; }
+          export ANDROID_SDK_ROOT="$sdk" ANDROID_HOME="$sdk"
+          printf 'ANDROID_SDK_ROOT=%s\nANDROID_HOME=%s\n' "$sdk" "$sdk" >> "$GITHUB_ENV"
+          "$sdkmanager" --sdk_root="$sdk" --install 'platforms;android-37.0' "build-tools;$ANDROID_BUILD_TOOLS" 'ndk;28.2.13676358'
           sudo apt-get update
           sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
