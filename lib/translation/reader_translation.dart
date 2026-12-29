@@ -114,8 +114,17 @@ class ReaderTranslation<T> extends ChangeNotifier {
     notifyListeners();
   }
 
+  // A source change invalidates pending work and automatic intent. Detach
+  // already submitted work so its original scoped cache can still be filled.
+  void resetImageSource() {
+    final token = _token;
+    if (token is MangaRequestToken && token.submitted) _token = null;
+    resetSession();
+  }
+
   void resetSession() {
     _initialization++;
+    if (kind == TranslationKind.manga) _unconfirmedPages.clear();
     error = null;
     _allowAutomatic = _automatic = enabled = _manual = false;
     reload();
@@ -150,6 +159,23 @@ class ReaderTranslation<T> extends ChangeNotifier {
     reload();
   }
 
+  // Paging must not silently repeat a submission whose outcome is unknown.
+  // Track only page indices for this gallery, never URLs or provider data.
+  late final _unconfirmedPages = <int>{};
+  void changeMangaPage(int previous, int next) {
+    assert(kind == TranslationKind.manga);
+    final token = _token;
+    if (hasTranslation) {
+      _unconfirmedPages.remove(previous);
+    } else if (token is MangaRequestToken && token.submitted) {
+      _unconfirmedPages.add(previous);
+    }
+    _reload(
+      delay: const Duration(milliseconds: 500),
+      requireRetry: _unconfirmedPages.contains(next),
+    );
+  }
+
   void reload({Duration delay = Duration.zero}) => _reload(delay: delay);
 
   void _retry({bool singleBatch = false}) {
@@ -165,6 +191,7 @@ class ReaderTranslation<T> extends ChangeNotifier {
     Duration delay = Duration.zero,
     bool keepTranslation = false,
     bool singleBatch = false,
+    bool requireRetry = false,
   }) {
     _invalidate();
     // Only an explicit retry keeps the last batch visible until publication.
@@ -174,7 +201,10 @@ class ReaderTranslation<T> extends ChangeNotifier {
     if (!_manual && _automatic) enabled = !(skipAutomatic?.call() ?? false);
     busy = enabled && (available?.call() ?? true);
     if (!busy && kind == TranslationKind.manga) enabled = false;
-    if (busy) {
+    if (busy && requireRetry) {
+      busy = false;
+      error = '本页上次翻译结果未确认，可能已计费。请确认后手动重试';
+    } else if (busy) {
       final token = _token = kind == TranslationKind.manga
           ? MangaRequestToken()
           : NovelRequestToken(singleBatch: singleBatch);
@@ -190,7 +220,12 @@ class ReaderTranslation<T> extends ChangeNotifier {
       _translated = value;
     } catch (failure) {
       if (_token != token) return;
-      error = failure is TranslationFailure ? failure.message : '翻译未完成，请稍后重试';
+      final message = failure is TranslationFailure
+          ? failure.message
+          : '翻译未完成，请稍后重试';
+      error = token is MangaRequestToken && token.submitted
+          ? '$message。已尝试请求翻译，可能已计费，请确认后再重试'
+          : message;
     } finally {
       if (token is NovelRequestToken) token.onAttempt = null;
     }

@@ -308,7 +308,7 @@ class TranslationService {
 
   Future<TranslationCacheSize> cacheSize(TranslationKind kind) async {
     final scope = _scope(kind);
-    await _mutations;
+    await _ready(kind);
     final cache = _cache(kind);
     var bytes = 0, count = 0;
     for (final entry in await _entries(cache, scope.prefix)) {
@@ -324,12 +324,19 @@ class TranslationService {
     return (count: count, bytes: bytes);
   }
 
-  // Serialize disk mutations but invalidate pre-clear requests immediately.
-  Future<void> _mutations = Future.value();
+  // Serialize disk mutations per physical cache. A large image write must
+  // not stall a novel hit. Shared managers still use one queue.
+  final _mutations = Map<CacheManager, Future<void>>.identity();
   final _epochs = <TranslationKind, int>{};
-  Future<void> _mutate(Future<void> Function() operation) {
-    final next = _mutations.then((_) => operation());
-    _mutations = next.catchError((Object _) {});
+  Future<void> _ready(TranslationKind kind) =>
+      _mutations.putIfAbsent(_cache(kind), () => Future<void>.value());
+
+  Future<void> _mutate(
+    TranslationKind kind,
+    Future<void> Function() operation,
+  ) {
+    final next = _ready(kind).then((_) => operation());
+    _mutations[_cache(kind)] = next.catchError((Object _) {});
     return next;
   }
 
@@ -337,7 +344,7 @@ class TranslationService {
     final prefix = _scope(kind).prefix;
     final cache = _cache(kind);
     _epochs[kind] = (_epochs[kind] ?? 0) + 1;
-    return _mutate(() async {
+    return _mutate(kind, () async {
       for (final entry in await _entries(cache, prefix)) {
         await cache.store.removeCachedFile(entry);
       }
@@ -349,9 +356,17 @@ class TranslationService {
     for (final kind in TranslationKind.values) {
       _epochs[kind] = (_epochs[kind] ?? 0) + 1;
     }
-    return _mutate(() async {
-      await Future.wait([_textCache.emptyCache(), _imageCache.emptyCache()]);
+    // Publish a common barrier synchronously, before any post-clear lookup.
+    final caches = Set<CacheManager>.identity()
+      ..addAll([_textCache, _imageCache]);
+    final next = Future.wait(_mutations.values).then<void>((_) async {
+      await Future.wait(caches.map((cache) => cache.emptyCache()));
     });
+    final barrier = next.catchError((Object _) {});
+    for (final cache in caches) {
+      _mutations[cache] = barrier;
+    }
+    return next;
   }
 
   String _cacheKey(String value) =>
@@ -500,7 +515,7 @@ class TranslationService {
       flight = _Flight<T>();
       _pending[id] = flight;
       // A lookup started after a clear must wait until deletion is finished.
-      flight.result = _mutations
+      flight.result = _ready(scope.kind)
           .then((_) {
             _check(scope);
             return run(flight);
@@ -542,7 +557,7 @@ class TranslationService {
     String key,
     Uint8List data,
     String extension,
-  ) => _mutate(() async {
+  ) => _mutate(scope.kind, () async {
     _check(scope);
     if (!flight.active) return;
     try {

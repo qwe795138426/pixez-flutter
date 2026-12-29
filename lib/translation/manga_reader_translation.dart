@@ -4,7 +4,8 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:pixez/store/account_store.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pixez/component/pixiv_image.dart';
-import 'package:pixez/er/hoster.dart';
+import 'package:pixez/network/pixiv_cache_manager.dart' show SharedImageReads;
+import 'package:pixez/store/user_setting.dart';
 import 'package:pixez/models/illust.dart';
 import 'package:pixez/page/picture/artwork_chrome.dart';
 import 'package:pixez/page/picture/artwork_scroll_view.dart';
@@ -28,13 +29,31 @@ Future<Uint8List> translateMangaPage(
   CancelToken token,
 ) {
   if (url.isEmpty) throw const TranslationFailure('无法读取这一页的图片地址');
+  // Bind the translation identity and original file to the same snapshot,
+  // even if the translated-cache lookup completes after a source switch.
+  final image = PixivImageScope.current().request(url);
   return TranslationService.instance.manga(
-    PixivProvider.key(url),
-    () => pixivCacheManager!.getSingleFile(
-      url,
-      key: PixivProvider.key(url),
-      headers: Hoster.header(url: url),
-    ),
+    image.key,
+    () async {
+      final cache = pixivCacheManager!;
+      try {
+        if (cache is SharedImageReads) {
+          final pending = cache.joinTranslationFile(
+            image.key,
+            image.resolvedUrl,
+          );
+          if (pending != null) return (await pending).file;
+        }
+        return await cache.getSingleFile(
+          image.resolvedUrl,
+          key: image.key,
+          headers: image.headers,
+        );
+      } catch (_) {
+        // Never fall back to a second transfer on a shared failure.
+        throw const TranslationFailure('图片读取失败，未提交翻译。请在图片加载后重试');
+      }
+    },
     settings,
     token,
   );
@@ -57,6 +76,15 @@ class MangaReader extends ReaderTranslation<Uint8List> {
       epoch++;
       resetSession();
     });
+    ref.listenManual(
+      userSettingProvider.select(
+        (s) => s.networkMode.allowsImageSource ? s.pictureSource : null,
+      ),
+      (_, _) {
+        epoch++;
+        resetImageSource();
+      },
+    );
     _listener = AppLifecycleListener(
       onStateChange: (state) {
         if (state == AppLifecycleState.resumed) return;

@@ -219,6 +219,8 @@ class _PhotoZoomPageState extends ConsumerState<PhotoZoomPage> {
                   },
                   itemCount: _illusts.metaPages.length,
                   onPageChanged: (index) {
+                    if (index == _index) return;
+                    final previous = _index;
                     nowUrl = _loadSource
                         ? _illusts.metaPages[index].imageUrls!.original
                         : _illusts.metaPages[index].imageUrls!.large;
@@ -229,9 +231,7 @@ class _PhotoZoomPageState extends ConsumerState<PhotoZoomPage> {
                     _pendingRecovery = false;
                     _recoveries = 0;
                     _shelf.manga(_illusts, index);
-                    _translation?.reload(
-                      delay: const Duration(milliseconds: 500),
-                    );
+                    _translation?.changeMangaPage(previous, index);
                   },
                   loadingBuilder: _buildLoading,
                 ),

@@ -67,6 +67,9 @@ void main() {
     expect(join('A', '$url?q=2'), isNull);
     expect(join('A', 'https://mirror.invalid/original'), isNull);
     final save = join('A', url)!;
+    expect(cache.joinTranslationFile('B', url), isNull);
+    expect(cache.joinTranslationFile('A', '$url?q=2'), isNull);
+    final translation = cache.joinTranslationFile('A', url)!;
     final transfer = cache.reads.single;
     transfer.add(DownloadProgress(url, 10, 3));
     transfer.add(frame(1));
@@ -75,6 +78,7 @@ void main() {
     transfer.add(frame(2));
     await transfer.close();
     expect(await save, [2]);
+    expect(await (await translation).file.readAsBytes(), [2]);
     expect(await reader, hasLength(3));
     expect(progress, [3]);
     final error = throwsA(isA<TimeoutException>());
@@ -90,6 +94,30 @@ void main() {
     await Future.wait([waiting, failed]);
     expect(join('A', url), isNull);
     expect(cache.reads, hasLength(2));
+  });
+
+  test('stale display fallback is never uploaded for translation', () async {
+    final cache = _Shared();
+    final view = cache
+        .getFileStream(url, key: 'A', withProgress: true)
+        .toList();
+    await Future<void>.delayed(Duration.zero);
+    final rejected = expectLater(
+      cache.joinTranslationFile('A', url)!,
+      throwsStateError,
+    );
+    final stale = FileInfo(
+      MemoryFileSystem().file('old'),
+      FileSource.Cache,
+      DateTime(2000),
+      url,
+    );
+    cache.reads.single.add(stale);
+    await cache.reads.single.close();
+    expect(await view, [stale]);
+    await rejected;
+    expect(cache.joinTranslationFile('A', url), isNull);
+    expect(cache.reads, hasLength(1));
   });
 
   test(

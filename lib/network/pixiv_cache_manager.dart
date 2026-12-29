@@ -23,6 +23,21 @@ mixin SharedImageReads on CacheManager {
     return pending == null ? null : originalBytes(pending, onProgress);
   }
 
+  /// Only join before the first file. A display stream can finish with an
+  /// expired preview on refresh failure; that is not valid input for billing.
+  Future<FileInfo>? joinTranslationFile(String key, String url) {
+    final pending = _pendingImages[(key, url)];
+    if (pending == null) return null;
+    return pending.lastWhere((event) => event is FileInfo).then((event) {
+      final file = event as FileInfo;
+      if (file.source == FileSource.Cache &&
+          !file.validTill.isAfter(DateTime.now())) {
+        throw StateError('Image refresh did not complete');
+      }
+      return file;
+    });
+  }
+
   @override
   Stream<FileResponse> getFileStream(
     String url, {
