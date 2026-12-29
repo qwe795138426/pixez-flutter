@@ -14,16 +14,12 @@
  *
  */
 
-import 'dart:typed_data';
-
 import 'package:dio/dio.dart';
 import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:pixez/er/hoster.dart';
 import 'package:pixez/component/pixiv_image.dart';
 import 'package:pixez/er/leader.dart';
 import 'package:pixez/er/lprinter.dart';
-import 'package:pixez/er/pixiv_image_source.dart';
 import 'package:pixez/er/app_container.dart';
 import 'package:pixez/i18n.dart';
 import 'package:pixez/models/illust.dart';
@@ -31,7 +27,6 @@ import 'package:pixez/models/novel_web_response.dart';
 import 'package:pixez/network/api_client.dart';
 import 'package:pixez/page/picture/illust_lighting_page.dart';
 import 'package:pixez/store/save_store.dart';
-import 'package:pixez/store/user_setting.dart';
 import 'package:url_launcher/url_launcher_string.dart';
 
 //这一堆都是专门给小说特殊约定写的
@@ -82,34 +77,8 @@ class UploadedImageSpan extends WidgetSpan {
     String url,
   ) async {
     try {
-      final userSetting = appContainer.read(userSettingProvider);
-      final sourceUrl = PixivImageSource.resolve(
-        url,
-        networkMode: userSetting.networkMode,
-        pictureSource: userSetting.pictureSource,
-      );
-      final fileInfo = await pixivCacheManager?.getFileFromCache(sourceUrl);
-      final bytes = fileInfo?.file.readAsBytesSync();
-      final Uint8List data;
-      if (bytes != null) {
-        data = bytes;
-      } else {
-        final dio = Dio();
-        final response = await dio.get<List<int>>(
-          sourceUrl,
-          options: Options(
-            responseType: ResponseType.bytes,
-            headers: {...Hoster.header(url: url)},
-          ),
-        );
-        final list = response.data;
-        if (list == null || list.isEmpty) {
-          ScaffoldMessenger.of(context)
-              .showSnackBar(SnackBar(content: Text(I18n.of(context).failed)));
-          return;
-        }
-        data = Uint8List.fromList(list);
-      }
+      final data = await PixivProvider.bytes(url);
+      if (data.isEmpty) throw const FormatException('Empty image');
 
       final uri = Uri.tryParse(url);
       String fileName = (uri != null && uri.pathSegments.isNotEmpty)
@@ -214,51 +183,30 @@ class NovelSpansGenerator {
   List<NovelSpansData> buildSpans(NovelWebResponse webResponse) {
     final source = webResponse.text;
     try {
-      String nowStr = '';
-      bool spanCollectStart = false;
+      var nowStr = StringBuffer();
       List<NovelSpansData> result = [];
       for (var i = 0; i < source.length; i++) {
         final posStr = source[i];
         if (posStr == '[') {
-          if (nowStr.isEmpty) {
-            nowStr = posStr;
-            spanCollectStart = true;
-          } else {
-            if (nowStr == '[') {
-              spanCollectStart = true;
-              nowStr += posStr;
-            } else {
-              result.add(NovelSpansData(NovelSpansType.normal, nowStr));
-              nowStr = posStr;
-              spanCollectStart = true;
-            }
+          if (nowStr.isNotEmpty &&
+              !(nowStr.length == 1 && nowStr.toString() == '[')) {
+            result.add(
+              NovelSpansData(NovelSpansType.normal, nowStr.toString()),
+            );
+            nowStr = StringBuffer();
           }
-        } else if (posStr == ']') {
-          if (nowStr.startsWith("[[")) {
-            if (nowStr.endsWith("]")) {
-              spanCollectStart = false;
-              nowStr += posStr;
-              result.add(_parseText(nowStr, webResponse));
-              nowStr = '';
-            } else {
-              nowStr += posStr;
-            }
-          } else {
-            spanCollectStart = false;
-            nowStr += posStr;
-            result.add(_parseText(nowStr, webResponse));
-            nowStr = '';
-          }
-        } else if (spanCollectStart) {
-          nowStr += posStr;
-        } else {
-          nowStr += posStr;
+        }
+        nowStr.write(posStr);
+        if (posStr == ']') {
+          final value = nowStr.toString();
+          if (value.startsWith('[[') && !value.endsWith(']]')) continue;
+          result.add(_parseText(value, webResponse));
+          nowStr = StringBuffer();
         }
       }
       if (nowStr.isNotEmpty) {
-        result.add(NovelSpansData(NovelSpansType.normal, nowStr));
+        result.add(NovelSpansData(NovelSpansType.normal, nowStr.toString()));
       }
-      print(result);
       return result;
     } catch (e) {
       print(e);

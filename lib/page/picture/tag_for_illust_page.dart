@@ -1,8 +1,11 @@
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:pixez/component/content_feedback.dart';
 import 'package:pixez/i18n.dart';
 import 'package:pixez/models/bookmark_detail.dart';
 import 'package:pixez/page/picture/tag_for_illust_store.dart';
+import 'package:pixez/page/user/bookmark/bookmark_changes.dart';
+import 'package:pixez/store/account_store.dart';
 
 class TagForIllustPage extends ConsumerStatefulWidget {
   final int id;
@@ -15,13 +18,22 @@ class TagForIllustPage extends ConsumerStatefulWidget {
 
 class _TagForIllustPageState extends ConsumerState<TagForIllustPage> {
   final TextEditingController textEditingController = TextEditingController();
+  late final BookmarkSessionSnapshot _session;
 
   @override
   void initState() {
     super.initState();
-    Future.microtask(
-      () => ref.read(tagForIllustStoreProvider(widget.id).notifier).fetch(),
-    );
+    _session = ref.read(bookmarkSessionProvider).snapshot;
+    Future.microtask(_load);
+  }
+
+  bool _loading = true;
+  Future<void> _load() async {
+    if (!mounted || !ref.read(bookmarkSessionProvider).isCurrent(_session))
+      return;
+    setState(() => _loading = true);
+    await ref.read(tagForIllustStoreProvider(widget.id).notifier).fetch();
+    if (mounted) setState(() => _loading = false);
   }
 
   @override
@@ -32,7 +44,24 @@ class _TagForIllustPageState extends ConsumerState<TagForIllustPage> {
 
   @override
   Widget build(BuildContext context) {
+    ref.watch(accountStoreProvider.select((s) => s.now?.userId));
+    if (!ref.read(bookmarkSessionProvider).isCurrent(_session)) {
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text('账号已切换，请重新打开收藏编辑'),
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: Text(I18n.of(context).cancel),
+            ),
+          ],
+        ),
+      );
+    }
     final state = ref.watch(tagForIllustStoreProvider(widget.id));
+    if (_loading) return const Center(child: CircularProgressIndicator());
+    if (state.errorMessage != null) return ContentFeedback(onRetry: _load);
     final store = ref.read(tagForIllustStoreProvider(widget.id).notifier);
     return Container(
       child: Column(
@@ -84,8 +113,9 @@ class _TagForIllustPageState extends ConsumerState<TagForIllustPage> {
             ),
           ),
           Expanded(
-            child: state.errorMessage == null
-                ? ListView.builder(
+            child: state.checkList.isEmpty
+                ? const ContentFeedback(message: '暂无收藏标签')
+                : ListView.builder(
                     padding: EdgeInsets.all(2.0).copyWith(
                       bottom:
                           (MediaQuery.maybeOf(context)?.padding.bottom ?? 0.0) +
@@ -118,35 +148,6 @@ class _TagForIllustPageState extends ConsumerState<TagForIllustPage> {
                         ],
                       );
                     },
-                  )
-                : Container(
-                    child: Container(
-                      child: Column(
-                        mainAxisSize: MainAxisSize.max,
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        crossAxisAlignment: CrossAxisAlignment.center,
-                        children: <Widget>[
-                          Container(height: 50),
-                          Padding(
-                            padding: const EdgeInsets.all(8.0),
-                            child: Text(
-                              ':(',
-                              style: Theme.of(context).textTheme.headlineMedium,
-                            ),
-                          ),
-                          TextButton(
-                            onPressed: () {
-                              store.fetch();
-                            },
-                            child: Text(I18n.of(context).retry),
-                          ),
-                          Padding(
-                            padding: const EdgeInsets.all(16.0),
-                            child: Text('${state.errorMessage}'),
-                          ),
-                        ],
-                      ),
-                    ),
                   ),
           ),
         ],
@@ -155,15 +156,15 @@ class _TagForIllustPageState extends ConsumerState<TagForIllustPage> {
   }
 
   confirm() async {
+    if (!ref.read(bookmarkSessionProvider).isCurrent(_session)) return;
     final state = ref.read(tagForIllustStoreProvider(widget.id));
     final tags = state.tags;
-    List<String>? tempTags = [];
+    final tempTags = <String>[];
     for (int i = 0; i < tags.length; i++) {
       if (tags[i].isRegistered) {
         tempTags.add(tags[i].name);
       }
     }
-    if (tempTags.length == 0) tempTags = null;
     Navigator.of(context).pop({"restrict": state.restrict, "tags": tempTags});
   }
 }

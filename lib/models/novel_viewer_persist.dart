@@ -40,22 +40,88 @@ final String cNovel_id = "novel_id";
 final String cOffset = "offset";
 final String cBook = "book";
 
+/// Row zero is the header. A null row is an older pixel-only bookmark.
+class NovelPosition {
+  final double offset;
+  final int? row;
+  final double within;
+
+  const NovelPosition(this.offset, {this.row, this.within = 0});
+}
+
 class NovelViewerPersistProvider {
   late Database db;
 
   Future open() async {
     String databasesPath = (await getDatabasesPath());
     String path = join(databasesPath, 'NovelViewerPersist.db');
-    db = await openDatabase(path, version: 1,
-        onCreate: (Database db, int version) async {
-      await db.execute('''
+    db = await openDatabase(
+      path,
+      version: 2,
+      onUpgrade: (db, old, version) => _createPositions(db),
+      onCreate: (Database db, int version) async {
+        await _createPositions(db);
+        await db.execute('''
 create table $tableNovelViewerPersist ( 
   $cid integer primary key autoincrement, 
   $cNovel_id integer not null,
   $cOffset REAL NOT NULL
   )
 ''');
-    });
+      },
+    );
+  }
+
+  // v1 records contain no owner. Keep that table intact and never assign it
+  // to the first account that happens to open the book after upgrading.
+  static Future<void> _createPositions(Database db) => db.execute('''
+    CREATE TABLE reading_positions (
+      owner TEXT NOT NULL, novel_id INTEGER NOT NULL, offset REAL NOT NULL,
+      paragraph INTEGER, within REAL NOT NULL, PRIMARY KEY(owner, novel_id)
+    )
+  ''');
+
+  Future<NovelPosition?> position(String owner, int novelId) async {
+    final rows = await db.query(
+      'reading_positions',
+      where: 'owner = ? AND novel_id = ?',
+      whereArgs: [owner, novelId],
+    );
+    if (rows.isEmpty) return null;
+    final row = rows.single;
+    final offset = row['offset'];
+    if (offset is! num || !offset.isFinite || offset < 0) return null;
+    final index = row['paragraph'];
+    final within = row['within'];
+    return NovelPosition(
+      offset.toDouble(),
+      row: index is int && index >= 0 ? index : null,
+      within: within is num && within >= 0 && within <= 1
+          ? within.toDouble()
+          : 0,
+    );
+  }
+
+  Future<void> savePosition(
+    String owner,
+    int novelId,
+    NovelPosition? value,
+  ) async {
+    if (value == null) {
+      await db.delete(
+        'reading_positions',
+        where: 'owner = ? AND novel_id = ?',
+        whereArgs: [owner, novelId],
+      );
+      return;
+    }
+    await db.insert('reading_positions', {
+      'owner': owner,
+      'novel_id': novelId,
+      'offset': value.offset,
+      'paragraph': value.row,
+      'within': value.within,
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
   }
 
   Future<NovelViewerPersist> insert(NovelViewerPersist todo) async {
@@ -63,20 +129,21 @@ create table $tableNovelViewerPersist (
     if (result != null) {
       todo.id = result.id;
     }
-    todo.id = await db.insert(tableNovelViewerPersist, todo.toJson(),
-        conflictAlgorithm: ConflictAlgorithm.replace);
+    todo.id = await db.insert(
+      tableNovelViewerPersist,
+      todo.toJson(),
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
     return todo;
   }
 
   Future<NovelViewerPersist?> getNovelPersistById(int Novel_id) async {
-    List<Map<String, dynamic>> maps = await db.query(tableNovelViewerPersist,
-        columns: [
-          cid,
-          cNovel_id,
-          cOffset,
-        ],
-        where: '$cNovel_id = ?',
-        whereArgs: [Novel_id]);
+    List<Map<String, dynamic>> maps = await db.query(
+      tableNovelViewerPersist,
+      columns: [cid, cNovel_id, cOffset],
+      where: '$cNovel_id = ?',
+      whereArgs: [Novel_id],
+    );
     if (maps.length > 0) {
       return NovelViewerPersist.fromJson(maps.first);
     }
@@ -99,13 +166,20 @@ create table $tableNovelViewerPersist (
   }
 
   Future<int> delete(int id) async {
-    return await db.delete(tableNovelViewerPersist,
-        where: '$cNovel_id = ?', whereArgs: [id]);
+    return await db.delete(
+      tableNovelViewerPersist,
+      where: '$cNovel_id = ?',
+      whereArgs: [id],
+    );
   }
 
   Future<int> update(NovelViewerPersist todo) async {
-    return await db.update(tableNovelViewerPersist, todo.toJson(),
-        where: '$cid = ?', whereArgs: [todo.id]);
+    return await db.update(
+      tableNovelViewerPersist,
+      todo.toJson(),
+      where: '$cid = ?',
+      whereArgs: [todo.id],
+    );
   }
 
   Future close() async => db.close();

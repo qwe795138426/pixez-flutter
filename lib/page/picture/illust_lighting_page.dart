@@ -23,7 +23,10 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:pixez/component/ban_page.dart';
-import 'package:pixez/component/common_back_area.dart';
+import 'package:pixez/component/content_feedback.dart';
+import 'package:pixez/page/picture/artwork_chrome.dart';
+import 'package:pixez/page/picture/artwork_peek.dart';
+import 'package:pixez/component/gallery.dart';
 import 'package:pixez/component/detail_jump_button.dart';
 import 'package:pixez/component/null_hero.dart';
 import 'package:pixez/component/painter_avatar.dart';
@@ -33,6 +36,8 @@ import 'package:pixez/component/star_icon.dart';
 import 'package:pixez/er/illust_cacher.dart';
 import 'package:pixez/er/leader.dart';
 import 'package:pixez/translation/manga_reader_translation.dart';
+import 'package:pixez/page/picture/artwork_scroll_view.dart';
+import 'package:pixez/store/reading_shelf.dart';
 import 'package:pixez/er/lprinter.dart';
 import 'package:pixez/i18n.dart';
 import 'package:pixez/models/ban_illust_id.dart';
@@ -52,6 +57,7 @@ import 'package:pixez/page/search/result_page.dart';
 import 'package:pixez/page/user/user_store.dart';
 import 'package:pixez/page/user/users_page.dart';
 import 'package:pixez/page/zoom/photo_zoom_page.dart';
+import 'package:pixez/page/zoom/zoom_transition.dart';
 import 'package:pixez/store/mute_store.dart';
 import 'package:pixez/store/book_tag_store.dart';
 import 'package:pixez/store/save_store.dart';
@@ -132,11 +138,12 @@ class IllustVerticalPage extends ConsumerStatefulWidget {
 
 class _IllustVerticalPageState extends ConsumerState<IllustVerticalPage>
     with AutomaticKeepAliveClientMixin {
-  final _translation = MangaDetailTranslation();
+  late final MangaDetailTranslation _translation;
+  final _shelf = ReadingShelf.current();
   late ScrollController _scrollController;
   late EasyRefreshController _refreshController;
   bool tempView = false;
-  final _detailKey = GlobalKey<ScaffoldState>();
+  final _detailKey = GlobalKey();
 
   @override
   void initState() {
@@ -147,6 +154,7 @@ class _IllustVerticalPageState extends ConsumerState<IllustVerticalPage>
     );
     _scrollController = ScrollController();
     super.initState();
+    _translation = MangaDetailTranslation(ref);
     ref.read(illustAboutStoreProvider(widget.id).notifier).controller =
         _refreshController;
     Future.microtask(
@@ -195,16 +203,6 @@ class _IllustVerticalPageState extends ConsumerState<IllustVerticalPage>
       await ref
           .read(targetProvider.notifier)
           .star(restrict: setting.defaultPrivateLike ? "private" : "public");
-      try {
-        final targetIllust = ref
-            .read(illustAboutStoreProvider(widget.id))
-            .illusts
-            .firstWhere((e) => e.id == illust.id);
-        targetIllust.isBookmarked = true;
-        if (mounted) {
-          setState(() {});
-        }
-      } catch (e) {}
     }
   }
 
@@ -217,49 +215,43 @@ class _IllustVerticalPageState extends ConsumerState<IllustVerticalPage>
     super.dispose();
   }
 
-  Widget _buildAppbar(IllustStoreState illustState) {
-    return Column(
-      children: [
-        Container(height: MediaQuery.of(context).padding.top),
-        Container(
-          child: Row(
-            mainAxisSize: MainAxisSize.max,
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              CommonBackArea(),
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (supportsMangaTranslation(illustState.illusts) &&
-                      illustState.errorMessage == null)
-                    _translation.button(_scrollController),
-                  DetailJumpButton(
-                    anchorKey: _detailKey,
-                    scrollController: _scrollController,
-                  ),
-                  Builder(
-                    builder: (buttonContext) {
-                      return IconButton(
-                        icon: Icon(Icons.more_vert),
-                        onPressed: () {
-                          HapticUtil.selectionClick();
-                          buildShowModalBottomSheet(
-                            buttonContext,
-                            illustState.illusts!,
-                          );
-                        },
-                      );
-                    },
-                  ),
-                ],
-              ),
-            ],
-          ),
+  Widget _buildAppbar(IllustStoreState illustState) => ArtworkChrome(
+    actions: [
+      if (supportsMangaTranslation(illustState.illusts) &&
+          illustState.errorMessage == null)
+        _translation.button(_scrollController),
+      IconButton(
+        tooltip: I18n.of(context).save,
+        icon: const Icon(Icons.save_alt),
+        onPressed: illustState.illusts == null
+            ? null
+            : () async {
+                final art = illustState.illusts!;
+                ref.read(saveStoreProvider).saveImage(art);
+                await _autoBookmarkAfterSave(art);
+              },
+      ),
+      DetailJumpButton(
+        anchorKey: _detailKey,
+        scrollController: _scrollController,
+      ),
+      Builder(
+        builder: (buttonContext) => IconButton(
+          tooltip: I18n.of(context).more,
+          icon: const Icon(Icons.more_horiz),
+          onPressed: illustState.illusts == null
+              ? null
+              : () {
+                  HapticUtil.selectionClick();
+                  buildShowModalBottomSheet(
+                    buttonContext,
+                    illustState.illusts!,
+                  );
+                },
         ),
-      ],
-    );
-  }
+      ),
+    ],
+  );
 
   late FocusNode _focusNode;
 
@@ -294,9 +286,12 @@ class _IllustVerticalPageState extends ConsumerState<IllustVerticalPage>
               }
             },
             child: Visibility(
-              visible: illustState.errorMessage == null,
+              visible:
+                  illustState.errorMessage == null &&
+                  illustState.illusts != null,
               child: FloatingActionButton(
-                heroTag: widget.id,
+                heroTag: null,
+                tooltip: I18n.of(context).bookmark,
                 onPressed: () async {
                   final setting = ref.read(userSettingProvider);
                   final provider = illustStoreProvider(
@@ -325,9 +320,9 @@ class _IllustVerticalPageState extends ConsumerState<IllustVerticalPage>
                     restrict: setting.defaultPrivateLike ? "private" : "public",
                     tags: tags,
                   );
-                  if (success && setting.followAfterStar) {
+                  if (mounted && success && setting.followAfterStar) {
                     bool followSuccess = await store.followAfterStar();
-                    if (followSuccess) {
+                    if (mounted && followSuccess) {
                       BotToast.showText(
                         text:
                             "${state.illusts!.user.name} ${I18n.of(context).followed}",
@@ -347,7 +342,15 @@ class _IllustVerticalPageState extends ConsumerState<IllustVerticalPage>
             return Container(
               child: Stack(
                 children: [
-                  _buildContent(context, illustState, aboutState),
+                  if (illustState.illusts case final art?)
+                    ArtworkPeek(
+                      key: ValueKey(art.id),
+                      art: art,
+                      anchor: _detailKey,
+                      child: _buildContent(context, illustState, aboutState),
+                    )
+                  else
+                    _buildContent(context, illustState, aboutState),
                   _buildAppbar(illustState),
                 ],
               ),
@@ -467,14 +470,19 @@ class _IllustVerticalPageState extends ConsumerState<IllustVerticalPage>
       onLoad: () {
         ref.read(illustAboutStoreProvider(widget.id).notifier).next();
       },
-      child: CustomScrollView(
+      child: ArtworkScrollView(
+        key: ValueKey((data.id, data.pageCount)),
+        art: data,
+        shelf: _shelf,
         controller: _scrollController,
-        slivers: [
+        leading: [
           if (userSetting.isBangs || ((data.width / data.height) > 5))
             SliverToBoxAdapter(
               child: Container(height: MediaQuery.of(context).padding.top),
             ),
-          ..._buildPhotoList(data, illustState),
+        ],
+        images: _buildPhotoList(data, illustState),
+        trailing: [
           SliverToBoxAdapter(child: SizedBox.shrink(key: _detailKey)),
           SliverToBoxAdapter(
             child: IllustDetailContent(
@@ -575,43 +583,51 @@ class _IllustVerticalPageState extends ConsumerState<IllustVerticalPage>
                     url = data.managaDetailUrl;
                   }
                   Widget placeWidget = Container(height: height);
-                  return InkWell(
-                    onLongPress: () {
-                      _pressSave(data, 0);
-                    },
-                    onTap: () {
-                      Leader.push(
-                        context,
-                        PhotoZoomPage(index: 0, illusts: data),
-                      );
-                    },
-                    child: _translation.image(
-                      data,
-                      0,
-                      NullHero(
-                        tag: widget.heroString,
-                        child: PixivImage(
-                          url,
-                          fade: false,
-                          width: MediaQuery.of(context).size.width,
-                          cacheHeaderData: PixEzCacheHeaderData(
-                            key: '${data.id}_0',
-                            quality: IllustQualityExtension.fromValue(
-                              data.type == "manga"
-                                  ? ref.read(userSettingProvider).mangaQuality
-                                  : ref
-                                        .read(userSettingProvider)
-                                        .pictureQuality,
-                            ),
+                  return Builder(
+                    builder: (context) => InkWell(
+                      onLongPress: () {
+                        _pressSave(data, 0);
+                      },
+                      onTap: () {
+                        openZoom(
+                          context,
+                          (preview) => PhotoZoomPage(
+                            index: 0,
+                            illusts: data,
+                            preview: preview,
                           ),
-                          placeWidget: (url != data.imageUrls.medium)
-                              ? PixivImage(
-                                  data.imageUrls.medium,
-                                  width: MediaQuery.of(context).size.width,
-                                  placeWidget: placeWidget,
-                                  fade: false,
-                                )
-                              : placeWidget,
+                        );
+                      },
+                      child: _translation.image(
+                        data,
+                        0,
+                        NullHero.cover(
+                          art: data,
+                          tag: widget.heroString,
+                          child: PixivImage(
+                            url,
+                            fitDecodeToLayout: url != data.imageUrls.medium,
+                            fade: false,
+                            width: MediaQuery.of(context).size.width,
+                            cacheHeaderData: PixEzCacheHeaderData(
+                              key: '${data.id}_0',
+                              quality: IllustQualityExtension.fromValue(
+                                data.type == "manga"
+                                    ? ref.read(userSettingProvider).mangaQuality
+                                    : ref
+                                          .read(userSettingProvider)
+                                          .pictureQuality,
+                              ),
+                            ),
+                            placeWidget: (url != data.imageUrls.medium)
+                                ? PixivImage(
+                                    data.imageUrls.medium,
+                                    width: MediaQuery.of(context).size.width,
+                                    placeWidget: placeWidget,
+                                    fade: false,
+                                  )
+                                : placeWidget,
+                          ),
                         ),
                       ),
                     ),
@@ -623,20 +639,26 @@ class _IllustVerticalPageState extends ConsumerState<IllustVerticalPage>
                   BuildContext context,
                   int index,
                 ) {
-                  return InkWell(
-                    onLongPress: () {
-                      _pressSave(data, index);
-                    },
-                    onTap: () {
-                      Leader.push(
-                        context,
-                        PhotoZoomPage(index: index, illusts: data),
-                      );
-                    },
-                    child: _translation.image(
-                      data,
-                      index,
-                      _buildIllustsItem(index, data, height),
+                  return Builder(
+                    builder: (context) => InkWell(
+                      onLongPress: () {
+                        _pressSave(data, index);
+                      },
+                      onTap: () {
+                        openZoom(
+                          context,
+                          (preview) => PhotoZoomPage(
+                            index: index,
+                            illusts: data,
+                            preview: preview,
+                          ),
+                        );
+                      },
+                      child: _translation.image(
+                        data,
+                        index,
+                        _buildIllustsItem(index, data, height),
+                      ),
                     ),
                   );
                 }, childCount: data.metaPages.length),
@@ -644,44 +666,28 @@ class _IllustVerticalPageState extends ConsumerState<IllustVerticalPage>
     ];
   }
 
-  Center _buildErrorContent(
+  Widget _buildErrorContent(
     BuildContext context,
     IllustStoreState illustState,
-  ) {
-    return Center(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.center,
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: <Widget>[
-          Padding(
-            padding: const EdgeInsets.all(8.0),
-            child: Text(
-              ':(',
-              style: Theme.of(context).textTheme.headlineMedium,
-            ),
-          ),
-          Text('${illustState.errorMessage}', maxLines: 5),
-          ElevatedButton(
-            onPressed: () {
-              ref
-                  .read(illustStoreProvider(widget.id, widget.illusts).notifier)
-                  .fetch();
-            },
-            child: Text(I18n.of(context).refresh),
-          ),
-        ],
-      ),
-    );
-  }
+  ) => SafeArea(
+    child: ContentFeedback(
+      message: illustState.errorMessage == '404 Not Found' ? '未找到该作品' : null,
+      onRetry: () => ref
+          .read(illustStoreProvider(widget.id, widget.illusts).notifier)
+          .fetch(),
+    ),
+  );
 
   Widget _buildIllustsItem(int index, Illusts illust, double height) {
     final userSetting = ref.watch(userSettingProvider);
     if (illust.type == "manga") {
       String url = illust.managaDetailImageUrl(index);
       if (index == 0)
-        return NullHero(
+        return NullHero.cover(
+          art: illust,
           child: PixivImage(
             url,
+            fitDecodeToLayout: userSetting.mangaQuality > 0,
             placeWidget: PixivImage(
               illust.metaPages[index].imageUrls!.medium,
               width: MediaQuery.of(context).size.width,
@@ -700,17 +706,19 @@ class _IllustVerticalPageState extends ConsumerState<IllustVerticalPage>
         );
       return PixivImage(
         url,
+        fitDecodeToLayout: userSetting.mangaQuality > 0,
         fade: false,
         width: MediaQuery.of(context).size.width,
         cacheHeaderData: PixEzCacheHeaderData(
           key: '${illust.id}_${index}',
           quality: IllustQualityExtension.fromValue(userSetting.mangaQuality),
         ),
+        previewUrl: illust.metaPages[index].imageUrls!.medium,
         placeWidget: Container(
           height: height,
           child: Center(
             child: Text(
-              '$index',
+              '${index + 1}',
               style: Theme.of(context).textTheme.headlineMedium,
             ),
           ),
@@ -719,9 +727,11 @@ class _IllustVerticalPageState extends ConsumerState<IllustVerticalPage>
     }
     return index == 0
         ? (userSetting.pictureQuality >= 1
-              ? NullHero(
+              ? NullHero.cover(
+                  art: illust,
                   child: PixivImage(
                     illust.illustDetailImageUrl(index),
+                    fitDecodeToLayout: userSetting.pictureQuality > 0,
                     placeWidget: PixivImage(
                       illust.metaPages[index].imageUrls!.medium,
                       fade: false,
@@ -736,7 +746,8 @@ class _IllustVerticalPageState extends ConsumerState<IllustVerticalPage>
                   ),
                   tag: widget.heroString,
                 )
-              : NullHero(
+              : NullHero.cover(
+                  art: illust,
                   child: PixivImage(
                     illust.metaPages[index].imageUrls!.medium,
                     fade: false,
@@ -749,6 +760,7 @@ class _IllustVerticalPageState extends ConsumerState<IllustVerticalPage>
                 ))
         : PixivImage(
             illust.illustDetailImageUrl(index),
+            fitDecodeToLayout: userSetting.pictureQuality > 0,
             cacheHeaderData: PixEzCacheHeaderData(
               key: '${illust.id}_${index}',
               quality: IllustQualityExtension.fromValue(
@@ -756,11 +768,12 @@ class _IllustVerticalPageState extends ConsumerState<IllustVerticalPage>
               ),
             ),
             fade: false,
+            previewUrl: illust.metaPages[index].imageUrls!.medium,
             placeWidget: Container(
               height: height,
               child: Center(
                 child: Text(
-                  '$index',
+                  '${index + 1}',
                   style: Theme.of(context).textTheme.headlineMedium,
                 ),
               ),
@@ -910,9 +923,6 @@ class _IllustVerticalPageState extends ConsumerState<IllustVerticalPage>
     // Same key as UsersPage uses so follow state stays in sync across pages.
     final userProvider = userStoreProvider(illust.user.id, null);
     final userState = ref.watch(userProvider);
-    Future.delayed(Duration(seconds: 2), () {
-      _loadAbout();
-    });
     return InkWell(
       onTap: () async {
         await _push2UserPage(context, illust, userProvider);
@@ -971,29 +981,19 @@ class _IllustVerticalPageState extends ConsumerState<IllustVerticalPage>
           ),
           UserFollowButton(
             id: illust.user.id,
-            followed: userState.isFollow || (illust.user.isFollowed ?? false),
-            onPressed: () async {
-              await ref.read(userProvider.notifier).follow();
-              _syncFollow(illustState, userProvider);
-            },
-            onConfirm: (follow, restrict) {
-              ref
-                  .read(userProvider.notifier)
-                  .followWithRestrict(follow, restrict);
-              _syncFollow(illustState, userProvider);
-            },
+            followed: userState.user == null
+                ? (illust.user.isFollowed ?? false)
+                : userState.isFollow,
+            onPressed: () =>
+                ref.read(userProvider.notifier).follow(source: illust.user),
+            onConfirm: (follow, restrict) => ref
+                .read(userProvider.notifier)
+                .followWithRestrict(follow, restrict, source: illust.user),
           ),
           SizedBox(width: 12),
         ],
       ),
     );
-  }
-
-  void _syncFollow(
-    IllustStoreState illustState,
-    UserStoreProvider userProvider,
-  ) {
-    illustState.illusts?.user.isFollowed = ref.read(userProvider).isFollow;
   }
 
   Future<void> _push2UserPage(
@@ -1211,7 +1211,10 @@ class _IllustVerticalPageState extends ConsumerState<IllustVerticalPage>
       barrierDismissible: true,
       barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
       barrierColor: Colors.black.withValues(alpha: 0.35),
-      transitionDuration: const Duration(milliseconds: 180),
+      transitionDuration: Gallery.motion(
+        context,
+        const Duration(milliseconds: 280),
+      ),
       pageBuilder: (dialogContext, animation, secondaryAnimation) {
         final width = (MediaQuery.sizeOf(dialogContext).width - 24).clamp(
           0.0,
@@ -1372,20 +1375,11 @@ class _IllustVerticalPageState extends ConsumerState<IllustVerticalPage>
           ),
         );
       },
-      transitionBuilder: (context, animation, secondaryAnimation, child) {
-        final curved = CurvedAnimation(
-          parent: animation,
-          curve: Curves.easeOutCubic,
-        );
-        return FadeTransition(
-          opacity: curved,
-          child: ScaleTransition(
-            scale: Tween<double>(begin: 0.92, end: 1.0).animate(curved),
-            alignment: Alignment.topRight,
+      transitionBuilder: (context, animation, secondaryAnimation, child) =>
+          FadeTransition(
+            opacity: animation.drive(CurveTween(curve: Gallery.curve)),
             child: child,
           ),
-        );
-      },
     );
   }
 

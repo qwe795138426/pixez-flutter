@@ -1,0 +1,87 @@
+name: Build Personal Android (unsigned)
+
+on:
+  push:
+    branches:
+      - personal/cloud-android
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: personal-android-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Flutter
+        uses: jdx/mise-action@v5
+
+      - name: Set up Rust
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+
+      - name: Install Android SDK components
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android platform and NDK
+        run: |
+          sdkmanager 'platforms;android-37.2' 'build-tools;37.0.0' 'ndk;30.0.16248370'
+
+      - name: Resolve dependencies
+        run: flutter pub get --no-example --enforce-lockfile
+
+      - name: Generate rhttp bindings
+        working-directory: plugins/rhttp/rhttp
+        run: dart run build_runner build
+
+      - name: Generate app bindings
+        run: dart run build_runner build
+
+      - name: Configure Flutter Android project
+        run: flutter build apk --release --target-platform android-arm64 --no-pub --config-only
+
+      - name: Build unsigned ARM64 APK
+        run: |
+          test ! -e android/key.properties
+          cd android
+          ./gradlew --no-daemon assembleRelease -Ptarget-platform=android-arm64
+
+      - name: Verify and collect APK
+        run: |
+          set -euo pipefail
+          apk=build/app/outputs/apk/release/app-arm64-v8a-release-unsigned.apk
+          test -f "$apk"
+          unzip -tq "$apk"
+          if "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify "$apk" >/dev/null 2>&1; then
+            echo 'Unexpected signed APK' >&2
+            exit 1
+          fi
+          unzip -Z1 "$apk" | grep -q '^lib/arm64-v8a/.*\.so$'
+          if unzip -Z1 "$apk" | grep -qE '^lib/(armeabi-v7a|x86|x86_64)/'; then
+            echo 'Unexpected ABI in ARM64 APK' >&2
+            exit 1
+          fi
+          mkdir -p dist
+          cp "$apk" dist/pixez-personal-arm64-unsigned.apk
+          sha256sum dist/pixez-personal-arm64-unsigned.apk > dist/SHA256SUMS
+
+      - name: Upload unsigned artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: pixez-personal-arm64-unsigned
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7

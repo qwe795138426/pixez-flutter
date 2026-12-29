@@ -330,5 +330,9 @@
   "date_preset_6months": "۶ ماه",
   "date_preset_1year": "۱ سال",
   "date_preset_custom": "محدوده سفارشی",
-  "related_users": "کاربران مرتبط"
+  "related_users": "کاربران مرتبط",
+  "galleryReadingShelf": "ادامهٔ مطالعه",
+  "galleryEnterFullscreen": "تمام‌صفحه",
+  "galleryExitFullscreen": "خروج از تمام‌صفحه",
+  "galleryLatestRanking": "تازه‌ترین"
 }

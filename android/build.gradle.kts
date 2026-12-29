@@ -27,6 +27,17 @@ rootProject.layout.buildDirectory.value(newBuildDir)
 subprojects {
     val newSubprojectBuildDir: Directory = newBuildDir.dir(project.name)
     project.layout.buildDirectory.value(newSubprojectBuildDir)
+
+    // Flutter plugins may set older SDK/NDK defaults in their own scripts.
+    pluginManager.withPlugin("com.android.library") {
+        extensions.getByType<com.android.build.api.variant.LibraryAndroidComponentsExtension>()
+            .finalizeDsl { library ->
+                library.compileSdk = 37
+                library.compileSdkMinor = 2
+                library.buildToolsVersion = "37.0.0"
+                library.ndkVersion = "30.0.16248370"
+            }
+    }
 }
 subprojects {
     project.evaluationDependsOn(":app")

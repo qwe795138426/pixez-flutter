@@ -28,12 +28,14 @@ class PainterList extends ConsumerStatefulWidget {
   final FutureGet futureGet;
   final bool isNovel;
   final Widget? header;
+  final ScrollController? scrollController;
 
   const PainterList({
     Key? key,
     required this.futureGet,
     this.isNovel = false,
     this.header,
+    this.scrollController,
   }) : super(key: key);
 
   @override
@@ -50,7 +52,7 @@ class _PainterListState extends ConsumerState<PainterList> {
 
   @override
   void initState() {
-    _scrollController = ScrollController();
+    _scrollController = widget.scrollController ?? ScrollController();
     _easyRefreshController = EasyRefreshController(
       controlFinishLoad: true,
       controlFinishRefresh: true,
@@ -83,7 +85,7 @@ class _PainterListState extends ConsumerState<PainterList> {
 
   @override
   void dispose() {
-    _scrollController.dispose();
+    if (widget.scrollController == null) _scrollController.dispose();
     _easyRefreshController.dispose();
     super.dispose();
   }

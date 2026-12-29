@@ -65,7 +65,9 @@ val packageName = if (isGooglePlay) {
 android {
     namespace = "com.perol.pixez"
     compileSdk = 37
-    ndkVersion = "28.2.13676358"
+    compileSdkMinor = 2
+    buildToolsVersion = "37.0.0"
+    ndkVersion = "30.0.16248370"
 
     val isBuildingBundle = gradle.startParameter.taskNames.any { it.lowercase().contains("bundle") }
 
@@ -82,8 +84,8 @@ android {
         applicationId = packageName
         minSdk = flutter.minSdkVersion
         targetSdk = 37
-        versionCode = 10010152
-        versionName = "0.9.115 X"
+        versionCode = 10010177
+        versionName = "0.9.115 Personal 26"
         buildConfigField("boolean", "IS_GOOGLEPLAY", isGooglePlay.toString())
         manifestPlaceholders["pixezIsGooglePlay"] = isGooglePlay
         ndk {

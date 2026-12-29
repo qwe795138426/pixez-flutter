@@ -19,6 +19,7 @@ import 'package:freezed_annotation/freezed_annotation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pixez/er/sharer.dart';
 import 'package:pixez/models/novel_persist.dart';
+import 'package:pixez/models/history_import.dart';
 import 'package:pixez/models/novel_recom_response.dart';
 import 'package:pixez_saf/pixez_saf.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
@@ -77,21 +78,20 @@ class NovelHistoryStore extends _$NovelHistoryStore {
   Future<void> importData() async {
     final result = await SAFPlugin.openFile();
     if (result == null) return;
-    final json = utf8.decode(result);
-    final decoder = JsonDecoder();
-    List<dynamic> maps = decoder.convert(json);
-    maps.forEach((illust) {
-      var novelMap = Map.from(illust);
-      var novelPersist = NovelPersist(
-        novelId: novelMap['novel_id'],
-        userId: novelMap['user_id'],
-        pictureUrl: novelMap['picture_url'],
-        time: novelMap['time'],
-        title: novelMap['title'],
-        userName: novelMap['user_name'],
-      );
-      novelPersistProvider.insert(novelPersist);
-    });
+    final maps = jsonDecode(utf8.decode(result)) as List;
+    final rows = maps
+        .map(
+          (row) => NovelPersist.fromJson(row as Map<String, dynamic>).toJson(),
+        )
+        .toList();
+    await novelPersistProvider.open();
+    await mergeHistory(
+      novelPersistProvider.db,
+      tableNovelPersist,
+      cNovel_id,
+      rows,
+    );
+    await fetch();
   }
 
   Future<void> exportData(BuildContext context) async {

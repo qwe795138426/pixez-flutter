@@ -363,5 +363,9 @@
   "date_preset_6months": "6 Monate",
   "date_preset_1year": "1 Jahr",
   "date_preset_custom": "Zeitraum auswählen",
-  "related_users": "Ähnliche Nutzer"
+  "related_users": "Ähnliche Nutzer",
+  "galleryReadingShelf": "Weiterlesen",
+  "galleryEnterFullscreen": "Vollbild öffnen",
+  "galleryExitFullscreen": "Vollbild beenden",
+  "galleryLatestRanking": "Aktuell"
 }

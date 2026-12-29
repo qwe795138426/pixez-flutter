@@ -1,12 +1,16 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart' show AppLifecycleState, WidgetsBinding;
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:image/image.dart' as image;
+import 'package:pixez/er/app_container.dart';
+import 'package:pixez/store/account_store.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'niutrans_client.dart';
@@ -41,9 +45,22 @@ class TranslationSettings {
       ? textKey
       : providerKeys[novelProvider] ?? '';
 
-  String get textCacheScope => novelProvider == NovelTranslator.niuTrans
-      ? '${textApi.name}\u0000$textAppId'
-      : '${novelProvider.name}\u0000ja-zh-Hans';
+  String get textCacheScope => sha256
+      .convert(
+        utf8.encode(
+          jsonEncode([
+            novelProvider.name,
+            'ja-zh-Hans',
+            selectedTextKey,
+            if (novelProvider == NovelTranslator.niuTrans) ...[
+              textApi.name,
+              textAppId,
+            ],
+            if (novelProvider == NovelTranslator.azure) azureRegion,
+          ]),
+        ),
+      )
+      .toString();
   final NiuTextApi textApi;
   final String textAppId;
   final String imageAppId;
@@ -134,18 +151,207 @@ class TranslationSettings {
   }
 }
 
-class TranslationService {
-  TranslationService._();
+typedef TranslationCacheSize = ({int count, int bytes});
 
-  static final instance = TranslationService._();
-  final _client = NiuTransClient();
+typedef _Scope = ({
+  String prefix,
+  int session,
+  int epoch,
+  TranslationKind kind,
+});
+
+// A reader may pause while a shared lookup is still preparing the image.
+// Once handed to the client, keep the result instead of paying for it twice.
+class MangaRequestToken extends CancelToken {
+  bool _submitted = false;
+  bool get submitted => _submitted;
+}
+
+// Share a cache lookup and a possibly billable request, never a caller's
+// cancellation token. Leaving one reader must not cancel another reader.
+class _Flight<T> {
+  final token = CancelToken();
+  final callers = <CancelToken, bool Function()?>{};
+  late final Future<T> result;
+  bool _submitted = false;
+
+  void submittingImage() {
+    _submitted = true;
+    for (final caller in callers.keys.whereType<MangaRequestToken>()) {
+      caller._submitted = true;
+    }
+  }
+
+  bool get active => callers.keys.any((t) => !t.isCancelled);
+  bool get permitted => callers.entries.any(
+    (e) => !e.key.isCancelled && (e.value?.call() ?? true),
+  );
+
+  Future<T> join(CancelToken caller, bool Function()? guard) async {
+    callers[caller] = guard;
+    if (_submitted && caller is MangaRequestToken) caller._submitted = true;
+    final subscription = caller.whenCancel.asStream().listen((_) {
+      if (!active && !token.isCancelled) token.cancel();
+    });
+    try {
+      return await result;
+    } finally {
+      // This stream only wraps whenCancel. Detach synchronously; waiting for
+      // cleanup can stall delivery of a completed batch or pause notification.
+      unawaited(subscription.cancel());
+      callers.remove(caller);
+    }
+  }
+}
+
+class TranslationService {
+  TranslationService._()
+    : this(
+        owner: () => appContainer.read(accountStoreProvider).now?.userId,
+        textCache: CacheManager(
+          Config('niutrans_text_v1', maxNrOfCacheObjects: 650),
+        ),
+        imageCache: CacheManager(
+          Config('niutrans_image_v1', maxNrOfCacheObjects: 60),
+        ),
+        client: NiuTransClient(),
+        canRequest: () =>
+            WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed,
+      );
+
+  @visibleForTesting
+  TranslationService({
+    required String? Function() owner,
+    required CacheManager textCache,
+    required CacheManager imageCache,
+    required NiuTransClient client,
+    Future<Uint8List> Function(String)? prepareImage,
+    bool Function()? canRequest,
+  }) : _convert = prepareImage ?? ((path) => compute(_prepareImage, path)),
+       _canRequest = canRequest,
+       _owner = owner,
+       _textCache = textCache,
+       _imageCache = imageCache,
+       _client = client;
+
+  static final instance = _production();
+  static TranslationService _production() {
+    final service = TranslationService._();
+    // Invalidate outstanding work even on a rapid A -> B -> A transition.
+    appContainer.listen(accountStoreProvider, (previous, next) {
+      if (previous?.now?.userId != next.now?.userId) service._session.value++;
+    });
+    return service;
+  }
+
+  final _session = ValueNotifier(0);
+  ValueListenable<int> get session => _session;
+  final String? Function() _owner;
+  final bool Function()? _canRequest;
+
+  // A cache miss or image conversion can finish after the app was hidden.
+  // Check immediately before handing any potentially paid work to a client.
+  void _checkForeground() {
+    if (_canRequest?.call() == false) {
+      throw const TranslationFailure('翻译已暂停，请手动继续');
+    }
+  }
+
+  final Future<Uint8List> Function(String) _convert;
+  final NiuTransClient _client;
   final _novelClient = NovelTranslationClient();
-  final _textCache = CacheManager(
-    Config('niutrans_text_v1', maxNrOfCacheObjects: 650),
+  final CacheManager _textCache, _imageCache;
+
+  // Keep keys opaque. Old, unowned entries must never be attributed to the
+  // first account that happens to open this installation after an upgrade.
+  String? get cacheOwner {
+    final user = _owner();
+    if (user == null || user.trim().isEmpty) return null;
+    return 'v2.${_cacheKey(jsonEncode(user))}.';
+  }
+
+  _Scope _scope(TranslationKind kind) => (
+    prefix: cacheOwner ?? (throw const TranslationFailure('请先登录')),
+    session: session.value,
+    kind: kind,
+    epoch: cacheRevision(kind),
   );
-  final _imageCache = CacheManager(
-    Config('niutrans_image_v1', maxNrOfCacheObjects: 60),
-  );
+
+  int cacheRevision(TranslationKind kind) => _epochs[kind] ?? 0;
+
+  void _check(_Scope scope) {
+    if (scope.session != session.value || scope.prefix != cacheOwner) {
+      throw const TranslationFailure('账号已切换，翻译已停止');
+    }
+    if (scope.epoch != cacheRevision(scope.kind)) {
+      throw const TranslationFailure('缓存已清理，请手动继续');
+    }
+  }
+
+  CacheManager _cache(TranslationKind kind) =>
+      kind == TranslationKind.novel ? _textCache : _imageCache;
+
+  Future<List<CacheObject>> _entries(CacheManager cache, String prefix) async {
+    final repo = cache.config.repo;
+    // CacheManager opens its repository asynchronously. Acquire a connection
+    // while listing, without touching entries or refreshing their LRU age.
+    await repo.open();
+    try {
+      return (await repo.getAllObjects())
+          .where((e) => e.key.startsWith(prefix))
+          .toList();
+    } finally {
+      await repo.close();
+    }
+  }
+
+  Future<TranslationCacheSize> cacheSize(TranslationKind kind) async {
+    final scope = _scope(kind);
+    await _mutations;
+    final cache = _cache(kind);
+    var bytes = 0, count = 0;
+    for (final entry in await _entries(cache, scope.prefix)) {
+      final file = await cache.config.fileSystem.createFile(entry.relativePath);
+      try {
+        bytes += await file.length();
+        count++;
+      } on FileSystemException {
+        if (await file.exists()) rethrow;
+      }
+    }
+    _check(scope);
+    return (count: count, bytes: bytes);
+  }
+
+  // Serialize disk mutations but invalidate pre-clear requests immediately.
+  Future<void> _mutations = Future.value();
+  final _epochs = <TranslationKind, int>{};
+  Future<void> _mutate(Future<void> Function() operation) {
+    final next = _mutations.then((_) => operation());
+    _mutations = next.catchError((Object _) {});
+    return next;
+  }
+
+  Future<void> clearCache(TranslationKind kind) async {
+    final prefix = _scope(kind).prefix;
+    final cache = _cache(kind);
+    _epochs[kind] = (_epochs[kind] ?? 0) + 1;
+    return _mutate(() async {
+      for (final entry in await _entries(cache, prefix)) {
+        await cache.store.removeCachedFile(entry);
+      }
+    });
+  }
+
+  // The existing device-wide data management action also purges legacy files.
+  Future<void> clearCachedTranslations() {
+    for (final kind in TranslationKind.values) {
+      _epochs[kind] = (_epochs[kind] ?? 0) + 1;
+    }
+    return _mutate(() async {
+      await Future.wait([_textCache.emptyCache(), _imageCache.emptyCache()]);
+    });
+  }
 
   String _cacheKey(String value) =>
       sha256.convert(utf8.encode(value)).toString();
@@ -176,37 +382,52 @@ class TranslationService {
   Future<String> text(
     String source,
     TranslationSettings settings,
-    CancelToken token,
-  ) async {
+    CancelToken token, {
+    void Function(int length)? onChunk,
+    bool Function()? canRequest,
+  }) async {
+    final scope = _scope(TranslationKind.novel);
     final result = StringBuffer();
     for (final chunk in translationChunks(source)) {
       _checkCancelled(token);
       final trimmed = chunk.trim();
       if (trimmed.isEmpty) {
         result.write(chunk);
+        onChunk?.call(chunk.length);
         continue;
       }
-      final key = _cacheKey('${settings.textCacheScope}\u0000$trimmed');
-      final cached = await _readCache(
-        _textCache,
-        key,
-        (file) => file.readAsString(),
-      );
-      _checkCancelled(token);
-      final translated = cached ?? await _requestText(trimmed, settings, token);
-      if (cached == null) {
-        await _writeCache(
+      final key =
+          scope.prefix + _cacheKey('${settings.textCacheScope}\u0000$trimmed');
+      final translated = await _shared<String>(scope, key, token, canRequest, (
+        flight,
+      ) async {
+        final cached = await _readCache(
           _textCache,
+          key,
+          (file) => file.readAsString(),
+        );
+        if (cached != null && cached.trim().isNotEmpty) return cached;
+        _beforeRequest(scope, flight);
+        final translated = await _requestText(trimmed, settings, flight.token);
+        if (translated.trim().isEmpty)
+          throw const TranslationFailure('未收到有效译文，请重试');
+        await _writeCache(
+          scope,
+          flight,
           key,
           Uint8List.fromList(utf8.encode(translated)),
           'txt',
         );
-      }
+        return translated;
+      });
       final start = chunk.indexOf(trimmed);
       result
         ..write(chunk.substring(0, start))
         ..write(translated)
         ..write(chunk.substring(start + trimmed.length));
+      _checkCancelled(token);
+      _check(scope);
+      onChunk?.call(chunk.length);
     }
     return result.toString();
   }
@@ -217,26 +438,75 @@ class TranslationService {
     TranslationSettings settings,
     CancelToken token,
   ) async {
-    final key = _cacheKey(url);
-    final cached = await _readCache(
-      _imageCache,
-      key,
-      (file) => file.readAsBytes(),
-    );
+    final scope = _scope(TranslationKind.manga);
+    final key =
+        scope.prefix +
+        _cacheKey(jsonEncode([url, settings.imageAppId, settings.imageKey]));
+    return _shared<Uint8List>(scope, key, token, null, (flight) async {
+      final cached = await _readCache(
+        _imageCache,
+        key,
+        (file) => file.readAsBytes(),
+      );
+      if (cached != null && cached.isNotEmpty) return cached;
+      _beforeRequest(scope, flight);
+      final file = await getOriginal();
+      _beforeRequest(scope, flight);
+      final input = await _convert(file.path);
+      _beforeRequest(scope, flight);
+      flight.submittingImage();
+      final translated = await _client.translateImage(
+        input,
+        settings.imageAppId,
+        settings.imageKey,
+        flight.token,
+      );
+      await _writeCache(scope, flight, key, translated, 'img');
+      return translated;
+    });
+  }
+
+  final _pending = <(_Scope, String), _Flight<Object>>{};
+
+  Future<T> _shared<T extends Object>(
+    _Scope scope,
+    String key,
+    CancelToken token,
+    bool Function()? guard,
+    Future<T> Function(_Flight<T>) run,
+  ) async {
     _checkCancelled(token);
-    if (cached != null && cached.isNotEmpty) return cached;
-    final file = await getOriginal();
-    _checkCancelled(token);
-    final input = await compute(_prepareImage, file.path);
-    _checkCancelled(token);
-    final translated = await _client.translateImage(
-      input,
-      settings.imageAppId,
-      settings.imageKey,
-      token,
-    );
-    await _writeCache(_imageCache, key, translated, 'img');
-    return translated;
+    _check(scope);
+    final id = (scope, key);
+    final existing = _pending[id] as _Flight<T>?;
+    final _Flight<T> flight;
+    if (existing != null && existing.active) {
+      flight = existing;
+    } else {
+      flight = _Flight<T>();
+      _pending[id] = flight;
+      // A lookup started after a clear must wait until deletion is finished.
+      flight.result = _mutations
+          .then((_) {
+            _check(scope);
+            return run(flight);
+          })
+          .whenComplete(() {
+            if (identical(_pending[id], flight)) _pending.remove(id);
+          });
+    }
+    try {
+      return await flight.join(token, guard);
+    } finally {
+      _checkCancelled(token);
+      _check(scope);
+    }
+  }
+
+  void _beforeRequest(_Scope scope, _Flight<Object> flight) {
+    _check(scope);
+    _checkForeground();
+    if (!flight.permitted) throw const TranslationFailure('翻译已暂停，请手动继续');
   }
 
   static Future<T?> _readCache<T>(
@@ -252,18 +522,28 @@ class TranslationService {
     }
   }
 
-  static Future<void> _writeCache(
-    CacheManager cache,
+  Future<void> _writeCache(
+    _Scope scope,
+    _Flight<Object> flight,
     String key,
     Uint8List data,
     String extension,
-  ) async {
+  ) => _mutate(() async {
+    _check(scope);
+    if (!flight.active) return;
     try {
+      final cache = _cache(scope.kind);
       await cache.putFile(key, data, fileExtension: extension);
+      // Cancellation or account change can arrive during the disk write.
+      if (!flight.active ||
+          scope.session != session.value ||
+          scope.prefix != cacheOwner) {
+        await cache.removeFile(key);
+      }
     } catch (_) {
       // A full or unavailable cache does not prevent reading a fresh result.
     }
-  }
+  });
 
   static void _checkCancelled(CancelToken token) {
     if (token.isCancelled) throw token.cancelError!;

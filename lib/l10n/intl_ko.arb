@@ -359,5 +359,9 @@
   "date_preset_6months": "6개월",
   "date_preset_1year": "1년",
   "date_preset_custom": "기간 지정",
-  "related_users": "관련 유저"
+  "related_users": "관련 유저",
+  "galleryReadingShelf": "이어서 읽기",
+  "galleryEnterFullscreen": "전체 화면으로 보기",
+  "galleryExitFullscreen": "전체 화면 종료",
+  "galleryLatestRanking": "최신"
 }

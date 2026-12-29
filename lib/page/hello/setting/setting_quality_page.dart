@@ -16,9 +16,11 @@
 
 import 'dart:async';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:bot_toast/bot_toast.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:pixez/component/gallery.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:pixez_app_widget/pixez_app_widget.dart';
 import 'package:pixez/constants.dart';
@@ -29,6 +31,7 @@ import 'package:pixez/i18n.dart';
 import 'package:pixez/page/about/languages.dart';
 import 'package:pixez/page/hello/setting/copy_text_page.dart';
 import 'package:pixez/page/hello/setting/setting_cross_adapter_page.dart';
+import 'package:pixez/page/hello/setting/settings_list.dart';
 import 'package:pixez/page/network/network_page.dart';
 import 'package:pixez/page/platform/platform_page.dart';
 import 'package:pixez/store/user_setting.dart';
@@ -37,6 +40,8 @@ import 'package:pixez/utils/haptic_util.dart';
 import 'package:url_launcher/url_launcher_string.dart';
 
 class SettingQualityPage extends ConsumerStatefulWidget {
+  const SettingQualityPage({super.key, this.target});
+  final String? target;
   @override
   _SettingQualityPageState createState() => _SettingQualityPageState();
 }
@@ -52,20 +57,11 @@ class _SettingQualityPageState extends ConsumerState<SettingQualityPage>
     super.initState();
   }
 
-  _initData() async {
-    final type = await Prefer.getString("widget_illust_type") ?? "recom";
-    int index = _typeList.indexOf(type);
-    final normalizedType = index == -1 ? "recom" : type;
-    if (index != -1) {
-      setState(() {
-        _widgetTypeIndex = index;
-      });
-    } else {
-      setState(() {
-        _widgetTypeIndex = 0;
-      });
-    }
-    await _saveWidgetIllustType(normalizedType);
+  void _initData() {
+    final type = Prefer.getString("widget_illust_type") ?? "recom";
+    final index = _typeList.indexOf(type);
+    _widgetTypeIndex = index == -1 ? 0 : index;
+    _saveWidgetIllustType(_typeList[_widgetTypeIndex]);
   }
 
   Future<void> _saveWidgetIllustType(String type) async {
@@ -101,393 +97,411 @@ class _SettingQualityPageState extends ConsumerState<SettingQualityPage>
     final userSetting = ref.watch(userSettingProvider);
     return Scaffold(
       appBar: AppBar(title: Text(I18n.of(context).quality_setting)),
-      body: Container(
-        child: ListView(
-          children: [
-            if (Platform.isAndroid)
-              ListTile(
-                leading: Icon(Icons.android),
-                trailing: const Icon(Icons.arrow_right),
-                title: Text(I18n.of(context).platform_special_setting),
-                subtitle: Text(
-                  "For Android",
-                  style: TextStyle(color: Colors.green),
-                ),
-                onTap: () {
-                  Navigator.of(context).push(
-                    MaterialPageRoute(builder: (context) => PlatformPage()),
-                  );
-                },
-              ),
+      body: SettingsList(
+        target: widget.target,
+        padding: const EdgeInsets.only(bottom: Gallery.gutter),
+        children: [
+          const GallerySection(title: '设备与语言'),
+          if (Platform.isAndroid)
             ListTile(
-              leading: const Icon(Icons.network_check),
-              title: Text(I18n.of(context).network),
+              leading: Icon(Icons.android),
               trailing: const Icon(Icons.arrow_right),
-              onTap: () => Leader.push(
-                context,
-                NetworkPage(automaticallyImplyLeading: true),
+              title: Text(I18n.of(context).platform_special_setting),
+              subtitle: Text(
+                "For Android",
+                style: TextStyle(color: Colors.green),
               ),
+              onTap: () {
+                Navigator.of(
+                  context,
+                ).push(MaterialPageRoute(builder: (context) => PlatformPage()));
+              },
             ),
-            ListTile(
-              leading: const Icon(Icons.info_outline),
-              title: Text(I18n.of(context).share_info_format),
-              trailing: const Icon(Icons.arrow_right),
-              onTap: () => Leader.push(context, CopyTextPage()),
+          ListTile(
+            leading: const Icon(Icons.network_check),
+            title: Text(I18n.of(context).network),
+            trailing: const Icon(Icons.arrow_right),
+            onTap: () => Leader.push(
+              context,
+              NetworkPage(automaticallyImplyLeading: true),
             ),
-            _buildLanguageSelect(userSetting),
-            Divider(),
-            ListTile(
-              leading: const Icon(Icons.feed),
-              title: Text(I18n.of(context).feed_preview_quality),
-              trailing: SettingSelectMenu(
-                index: userSetting.feedPreviewQuality,
-                items: [
-                  I18n.of(context).medium,
-                  I18n.of(context).large,
-                  I18n.of(context).source,
-                ],
-                onChange: (index) {
-                  ref
+          ),
+          ListTile(
+            leading: const Icon(Icons.info_outline),
+            title: Text(I18n.of(context).share_info_format),
+            trailing: const Icon(Icons.arrow_right),
+            onTap: () => Leader.push(context, CopyTextPage()),
+          ),
+          KeyedSubtree(
+            key: const ValueKey('language'),
+            child: _buildLanguageSelect(userSetting),
+          ),
+          const GallerySection(title: '画质与布局'),
+          ListTile(
+            leading: const Icon(Icons.feed),
+            key: const ValueKey('feed'),
+            title: Text(I18n.of(context).feed_preview_quality),
+            trailing: SettingSelectMenu(
+              index: userSetting.feedPreviewQuality,
+              items: [
+                I18n.of(context).medium,
+                I18n.of(context).large,
+                I18n.of(context).source,
+              ],
+              onChange: (index) {
+                ref
+                    .read(userSettingProvider.notifier)
+                    .changeFeedPreviewQuality(index);
+              },
+            ),
+          ),
+          ListTile(
+            leading: const Icon(Icons.photo),
+            key: const ValueKey('illust'),
+            title: Text(I18n.of(context).illustration_detail_page_quality),
+            trailing: SettingSelectMenu(
+              index: userSetting.pictureQuality,
+              items: [
+                I18n.of(context).medium,
+                I18n.of(context).large,
+                I18n.of(context).source,
+              ],
+              onChange: (index) {
+                ref.read(userSettingProvider.notifier).setPictureQuality(index);
+              },
+            ),
+          ),
+          ListTile(
+            leading: const Icon(Icons.photo_album),
+            key: const ValueKey('manga'),
+            title: Text(I18n.of(context).manga_detail_page_quality),
+            trailing: SettingSelectMenu(
+              index: userSetting.mangaQuality,
+              items: [
+                I18n.of(context).medium,
+                I18n.of(context).large,
+                I18n.of(context).source,
+              ],
+              onChange: (index) {
+                ref.read(userSettingProvider.notifier).setMangaQuality(index);
+              },
+            ),
+          ),
+          ListTile(
+            leading: const Icon(Icons.zoom_out_map),
+            key: const ValueKey('zoom'),
+            title: Text(I18n.of(context).large_preview_zoom_quality),
+            trailing: SettingSelectMenu(
+              index: userSetting.zoomQuality,
+              items: [I18n.of(context).large, I18n.of(context).source],
+              onChange: (index) {
+                ref.read(userSettingProvider.notifier).change(index);
+              },
+            ),
+          ),
+          ListTile(
+            leading: const Icon(Icons.home),
+            key: const ValueKey('welcome'),
+            title: Text(I18n.of(context).welcome_page),
+            trailing: SettingSelectMenu(
+              index: userSetting.materialWelcomePageIndex,
+              items: userSetting.materialWelcomePages
+                  .map((type) => _welcomePageLabel(context, type))
+                  .toList(),
+              onChange: (index) {
+                ref
+                    .read(userSettingProvider.notifier)
+                    .setMaterialWelcomePageIndex(index);
+              },
+            ),
+          ),
+          ListTile(
+            leading: const Icon(Icons.layers_outlined),
+            key: const ValueKey('layout'),
+            title: Text(I18n.of(context).layout_mode),
+            trailing: SettingSelectMenu(
+              index: userSetting.padMode,
+              items: ["V:H", "V:V", "H:H"],
+              onChange: (index) {
+                ref.read(userSettingProvider.notifier).setPadMode(index);
+              },
+            ),
+          ),
+          ListTile(
+            key: const ValueKey('portrait'),
+            leading: const Icon(Icons.stay_primary_portrait),
+            title: Text(I18n.of(context).crosscount),
+            trailing: SettingSelectMenu(
+              index: userSetting.crossAdapt ? 3 : userSetting.crossCount - 2,
+              items: ['2', '3', '4', "Adapt"],
+              onChange: (index) async {
+                if (index == 3) {
+                  await ref
                       .read(userSettingProvider.notifier)
-                      .changeFeedPreviewQuality(index);
-                },
-              ),
+                      .setCrossAdapt(true);
+                  Leader.push(context, SettingCrossAdpaterPage(h: false));
+                  return;
+                }
+                await ref
+                    .read(userSettingProvider.notifier)
+                    .setCrossAdapt(false);
+                await ref
+                    .read(userSettingProvider.notifier)
+                    .setCrossCount(index + 2);
+                BotToast.showText(text: I18n.of(context).need_to_restart_app);
+              },
             ),
-            ListTile(
-              leading: const Icon(Icons.photo),
-              title: Text(I18n.of(context).illustration_detail_page_quality),
-              trailing: SettingSelectMenu(
-                index: userSetting.pictureQuality,
-                items: [
-                  I18n.of(context).medium,
-                  I18n.of(context).large,
-                  I18n.of(context).source,
-                ],
-                onChange: (index) {
-                  ref
+          ),
+          ListTile(
+            key: const ValueKey('landscape'),
+            leading: const Icon(Icons.stay_primary_landscape),
+            title: Text(I18n.of(context).crosscount),
+            trailing: SettingSelectMenu(
+              index: userSetting.hCrossAdapt ? 3 : userSetting.hCrossCount - 2,
+              items: ['2', '3', '4', "Adapt"],
+              onChange: (index) async {
+                if (index == 3) {
+                  await ref
                       .read(userSettingProvider.notifier)
-                      .setPictureQuality(index);
-                },
-              ),
+                      .setHCrossAdapt(true);
+                  Leader.push(context, SettingCrossAdpaterPage(h: true));
+                  return;
+                }
+                await ref
+                    .read(userSettingProvider.notifier)
+                    .setHCrossAdapt(false);
+                ref
+                    .read(userSettingProvider.notifier)
+                    .setHCrossCount(index + 2);
+                BotToast.showText(text: I18n.of(context).need_to_restart_app);
+              },
             ),
+          ),
+          ListTile(
+            key: const ValueKey('downloads'),
+            leading: const Icon(Icons.task),
+            title: Text(I18n.of(context).max_download_task_running_count),
+            trailing: SettingSelectMenu(
+              index: userSetting.maxRunningTask - 1,
+              items: [...List<String>.generate(10, (i) => "${i + 1}").toList()],
+              onChange: (index) {
+                ref
+                    .read(userSettingProvider.notifier)
+                    .setMaxRunningTask(index + 1);
+              },
+            ),
+          ),
+          if (_widgetTypeIndex != -1)
             ListTile(
-              leading: const Icon(Icons.photo_album),
-              title: Text(I18n.of(context).manga_detail_page_quality),
+              key: const ValueKey('widget'),
+              leading: const Icon(Icons.widgets),
+              title: Text(I18n.of(context).appwidget_recommend_type),
               trailing: SettingSelectMenu(
-                index: userSetting.mangaQuality,
+                index: _widgetTypeIndex,
                 items: [
-                  I18n.of(context).medium,
-                  I18n.of(context).large,
-                  I18n.of(context).source,
+                  I18n.of(context).recommend,
+                  I18n.of(context).rank,
+                  I18n.of(context).news,
                 ],
-                onChange: (index) {
-                  ref.read(userSettingProvider.notifier).setMangaQuality(index);
-                },
-              ),
-            ),
-            ListTile(
-              leading: const Icon(Icons.zoom_out_map),
-              title: Text(I18n.of(context).large_preview_zoom_quality),
-              trailing: SettingSelectMenu(
-                index: userSetting.zoomQuality,
-                items: [I18n.of(context).large, I18n.of(context).source],
-                onChange: (index) {
-                  ref.read(userSettingProvider.notifier).change(index);
-                },
-              ),
-            ),
-            ListTile(
-              leading: const Icon(Icons.home),
-              title: Text(I18n.of(context).welcome_page),
-              trailing: SettingSelectMenu(
-                index: userSetting.materialWelcomePageIndex,
-                items: userSetting.materialWelcomePages
-                    .map((type) => _welcomePageLabel(context, type))
-                    .toList(),
-                onChange: (index) {
-                  ref
-                      .read(userSettingProvider.notifier)
-                      .setMaterialWelcomePageIndex(index);
-                },
-              ),
-            ),
-            ListTile(
-              leading: const Icon(Icons.layers_outlined),
-              title: Text(I18n.of(context).layout_mode),
-              trailing: SettingSelectMenu(
-                index: userSetting.padMode,
-                items: ["V:H", "V:V", "H:H"],
-                onChange: (index) {
-                  ref.read(userSettingProvider.notifier).setPadMode(index);
-                },
-              ),
-            ),
-            ListTile(
-              leading: const Icon(Icons.stay_primary_portrait),
-              title: Text(I18n.of(context).crosscount),
-              trailing: SettingSelectMenu(
-                index: userSetting.crossAdapt ? 3 : userSetting.crossCount - 2,
-                items: ['2', '3', '4', "Adapt"],
                 onChange: (index) async {
-                  if (index == 3) {
-                    await ref
-                        .read(userSettingProvider.notifier)
-                        .setCrossAdapt(true);
-                    Leader.push(context, SettingCrossAdpaterPage(h: false));
-                    return;
-                  }
-                  await ref
-                      .read(userSettingProvider.notifier)
-                      .setCrossAdapt(false);
-                  await ref
-                      .read(userSettingProvider.notifier)
-                      .setCrossCount(index + 2);
-                  BotToast.showText(text: I18n.of(context).need_to_restart_app);
+                  final type = _typeList[index];
+                  setState(() {
+                    _widgetTypeIndex = index;
+                  });
+                  await _saveWidgetIllustType(type);
                 },
               ),
             ),
-            ListTile(
-              leading: const Icon(Icons.stay_primary_landscape),
-              title: Text(I18n.of(context).crosscount),
-              trailing: SettingSelectMenu(
-                index: userSetting.hCrossAdapt
-                    ? 3
-                    : userSetting.hCrossCount - 2,
-                items: ['2', '3', '4', "Adapt"],
-                onChange: (index) async {
-                  if (index == 3) {
-                    await ref
-                        .read(userSettingProvider.notifier)
-                        .setHCrossAdapt(true);
-                    Leader.push(context, SettingCrossAdpaterPage(h: true));
-                    return;
-                  }
-                  await ref
-                      .read(userSettingProvider.notifier)
-                      .setHCrossAdapt(false);
-                  ref
-                      .read(userSettingProvider.notifier)
-                      .setHCrossCount(index + 2);
-                  BotToast.showText(text: I18n.of(context).need_to_restart_app);
-                },
-              ),
-            ),
-            ListTile(
-              leading: const Icon(Icons.task),
-              title: Text(I18n.of(context).max_download_task_running_count),
-              trailing: SettingSelectMenu(
-                index: userSetting.maxRunningTask - 1,
-                items: [
-                  ...List<String>.generate(10, (i) => "${i + 1}").toList(),
-                ],
-                onChange: (index) {
-                  ref
-                      .read(userSettingProvider.notifier)
-                      .setMaxRunningTask(index + 1);
-                },
-              ),
-            ),
-            if (_widgetTypeIndex != -1)
-              ListTile(
-                leading: const Icon(Icons.widgets),
-                title: Text(I18n.of(context).appwidget_recommend_type),
-                trailing: SettingSelectMenu(
-                  index: _widgetTypeIndex,
-                  items: [
-                    I18n.of(context).recommend,
-                    I18n.of(context).rank,
-                    I18n.of(context).news,
-                  ],
-                  onChange: (index) async {
-                    final type = _typeList[index];
-                    setState(() {
-                      _widgetTypeIndex = index;
-                    });
-                    await _saveWidgetIllustType(type);
-                  },
-                ),
-              ),
-            Divider(),
+          const GallerySection(title: '操作与隐私'),
+          SwitchListTile(
+            key: const ValueKey('screen'),
+            value: userSetting.isBangs,
+            title: Text(I18n.of(context).special_shaped_screen),
+            onChanged: (value) async {
+              HapticUtil.light();
+              ref.read(userSettingProvider.notifier).setIsBangs(value);
+            },
+          ),
+          SwitchListTile(
+            key: const ValueKey('confirm'),
+            value: userSetting.longPressSaveConfirm,
+            title: Text(I18n.of(context).long_press_save_confirm),
+            onChanged: (value) async {
+              HapticUtil.light();
+              ref
+                  .read(userSettingProvider.notifier)
+                  .setLongPressSaveConfirm(value);
+            },
+          ),
+          SwitchListTile(
+            key: const ValueKey('adult'),
+            value: userSetting.hIsNotAllow,
+            title: Text('H是不行的！'),
+            onChanged: (value) async {
+              HapticUtil.light();
+              if (!value) BotToast.showText(text: 'H是可以的！(ˉ﹃ˉ)');
+              ref.read(userSettingProvider.notifier).setHIsNotAllow(value);
+            },
+          ),
+          SwitchListTile(
+            key: const ValueKey('back'),
+            value: userSetting.isReturnAgainToExit,
+            title: Text(I18n.of(context).return_again_to_exit),
+            onChanged: (value) async {
+              HapticUtil.light();
+              ref
+                  .read(userSettingProvider.notifier)
+                  .setIsReturnAgainToExit(value);
+            },
+          ),
+          SwitchListTile(
+            key: const ValueKey('swipe'),
+            value: userSetting.swipeChangeArtwork,
+            title: Text(I18n.of(context).swipe_to_switch_artworks),
+            onChanged: (value) async {
+              HapticUtil.light();
+              ref
+                  .read(userSettingProvider.notifier)
+                  .setSwipeChangeArtwork(value);
+            },
+          ),
+          if (Platform.isAndroid || Platform.isIOS)
             SwitchListTile(
-              value: userSetting.isBangs,
-              title: Text(I18n.of(context).special_shaped_screen),
+              key: const ValueKey('haptic'),
+              value: userSetting.hapticFeedback,
+              title: Text(I18n.of(context).haptic_feedback),
               onChanged: (value) async {
-                HapticUtil.light();
-                ref.read(userSettingProvider.notifier).setIsBangs(value);
+                if (value) HapticUtil.light(force: true);
+                ref.read(userSettingProvider.notifier).setHapticFeedback(value);
               },
             ),
+          if (Platform.isAndroid || Platform.isIOS)
             SwitchListTile(
-              value: userSetting.longPressSaveConfirm,
-              title: Text(I18n.of(context).long_press_save_confirm),
-              onChanged: (value) async {
-                HapticUtil.light();
-                ref
-                    .read(userSettingProvider.notifier)
-                    .setLongPressSaveConfirm(value);
-              },
-            ),
-            SwitchListTile(
-              value: userSetting.hIsNotAllow,
-              title: Text('H是不行的！'),
-              onChanged: (value) async {
-                HapticUtil.light();
-                if (!value) BotToast.showText(text: 'H是可以的！(ˉ﹃ˉ)');
-                ref.read(userSettingProvider.notifier).setHIsNotAllow(value);
-              },
-            ),
-            SwitchListTile(
-              value: userSetting.isReturnAgainToExit,
-              title: Text(I18n.of(context).return_again_to_exit),
-              onChanged: (value) async {
-                HapticUtil.light();
-                ref
-                    .read(userSettingProvider.notifier)
-                    .setIsReturnAgainToExit(value);
-              },
-            ),
-            SwitchListTile(
-              value: userSetting.swipeChangeArtwork,
-              title: Text(I18n.of(context).swipe_to_switch_artworks),
-              onChanged: (value) async {
-                HapticUtil.light();
-                ref
-                    .read(userSettingProvider.notifier)
-                    .setSwipeChangeArtwork(value);
-              },
-            ),
-            if (Platform.isAndroid || Platform.isIOS)
-              SwitchListTile(
-                value: userSetting.hapticFeedback,
-                title: Text(I18n.of(context).haptic_feedback),
-                onChanged: (value) async {
-                  if (value) HapticUtil.light(force: true);
-                  ref
-                      .read(userSettingProvider.notifier)
-                      .setHapticFeedback(value);
-                },
-              ),
-            if (Platform.isAndroid || Platform.isIOS)
-              SwitchListTile(
-                value: userSetting.nsfwMask,
-                title: Text(
-                  Platform.isIOS
-                      ? I18n.of(context).recent_screen_mask
-                      : I18n.of(context).secure_window,
-                ),
-                onChanged: (value) async {
-                  HapticUtil.light();
-                  ref.read(userSettingProvider.notifier).changeNsfwMask(value);
-                },
-              ),
-            if (!Platform.isIOS)
-              SwitchListTile(
-                value: userSetting.useSaunceNaoWebview,
-                title: Text(I18n.of(context).open_saucenao_using_webview),
-                onChanged: (value) async {
-                  HapticUtil.light();
-                  ref
-                      .read(userSettingProvider.notifier)
-                      .setUseSaunceNaoWebview(value);
-                },
-              ),
-            SwitchListTile(
-              value: userSetting.illustDetailSaveSkipLongPress,
-              title: Text(I18n.of(context).illust_detail_save_skip_confirm),
-              onChanged: (value) async {
-                HapticUtil.light();
-                ref
-                    .read(userSettingProvider.notifier)
-                    .setIllustDetailSaveSkipLongPress(value);
-              },
-            ),
-            SwitchListTile(
-              value: userSetting.feedAIBadge,
-              title: Text(I18n.of(context).show_feed_ai_badge),
-              onChanged: (value) async {
-                HapticUtil.light();
-                ref.read(userSettingProvider.notifier).setFeedAIBadge(value);
-              },
-            ),
-            if (!Constants.isGooglePlay && !Platform.isIOS)
-              SwitchListTile(
-                value:
-                    Updater.result == Result.yes &&
-                    Updater.latestVersion != null &&
-                    userSetting.ignoreUpdateVersion == Updater.latestVersion,
-                title: Text(I18n.of(context).ignore_current_version_update),
-                onChanged: (value) async {
-                  HapticUtil.light();
-                  if (value) {
-                    if (Updater.latestVersion == null) {
-                      await Updater.check();
-                    }
-                    if (Updater.result == Result.yes &&
-                        Updater.latestVersion != null) {
-                      await ref
-                          .read(userSettingProvider.notifier)
-                          .setIgnoreUpdateVersion(Updater.latestVersion);
-                    }
-                  } else {
-                    await ref
-                        .read(userSettingProvider.notifier)
-                        .setIgnoreUpdateVersion(null);
-                  }
-                },
-              ),
-            Divider(),
-            SwitchListTile(
-              value: userSetting.followAfterStar,
-              title: Text(I18n.of(context).follow_after_star),
-              onChanged: (value) async {
-                HapticUtil.light();
-                ref
-                    .read(userSettingProvider.notifier)
-                    .setFollowAfterStar(value);
-              },
-            ),
-            SwitchListTile(
-              value: userSetting.defaultPrivateLike,
-              title: Text(I18n.of(context).private_like_by_default),
-              onChanged: (value) async {
-                HapticUtil.light();
-                ref
-                    .read(userSettingProvider.notifier)
-                    .setDefaultPrivateLike(value);
-              },
-            ),
-            SwitchListTile(
-              value: userSetting.saveAfterStar,
+              key: const ValueKey('privacy'),
+              value: userSetting.nsfwMask,
               title: Text(
-                I18n.of(context).automatically_download_when_bookmarking,
+                Platform.isIOS
+                    ? I18n.of(context).recent_screen_mask
+                    : I18n.of(context).secure_window,
               ),
               onChanged: (value) async {
                 HapticUtil.light();
-                ref.read(userSettingProvider.notifier).setSaveAfterStar(value);
+                ref.read(userSettingProvider.notifier).changeNsfwMask(value);
               },
             ),
+          if (!Platform.isIOS)
             SwitchListTile(
-              value: userSetting.starAfterSave,
-              title: Text(
-                I18n.of(context).automatically_bookmark_when_downloading,
-              ),
-              onChanged: (value) async {
-                HapticUtil.light();
-                ref.read(userSettingProvider.notifier).setStarAfterSave(value);
-              },
-            ),
-            SwitchListTile(
-              value: userSetting.autoTagWhenStar,
-              title: Text(I18n.of(context).automatically_tag_when_bookmarking),
+              key: const ValueKey('sauce'),
+              value: userSetting.useSaunceNaoWebview,
+              title: Text(I18n.of(context).open_saucenao_using_webview),
               onChanged: (value) async {
                 HapticUtil.light();
                 ref
                     .read(userSettingProvider.notifier)
-                    .setAutoTagWhenStar(value);
+                    .setUseSaunceNaoWebview(value);
               },
             ),
-            Divider(),
-          ],
-        ),
+          SwitchListTile(
+            key: const ValueKey('skip'),
+            value: userSetting.illustDetailSaveSkipLongPress,
+            title: Text(I18n.of(context).illust_detail_save_skip_confirm),
+            onChanged: (value) async {
+              HapticUtil.light();
+              ref
+                  .read(userSettingProvider.notifier)
+                  .setIllustDetailSaveSkipLongPress(value);
+            },
+          ),
+          SwitchListTile(
+            key: const ValueKey('ai'),
+            value: userSetting.feedAIBadge,
+            title: Text(I18n.of(context).show_feed_ai_badge),
+            onChanged: (value) async {
+              HapticUtil.light();
+              ref.read(userSettingProvider.notifier).setFeedAIBadge(value);
+            },
+          ),
+          if (!Constants.isGooglePlay && !Platform.isIOS)
+            SwitchListTile(
+              value:
+                  Updater.result == Result.yes &&
+                  Updater.latestVersion != null &&
+                  userSetting.ignoreUpdateVersion == Updater.latestVersion,
+              key: const ValueKey('update'),
+              title: Text(I18n.of(context).ignore_current_version_update),
+              onChanged: (value) async {
+                HapticUtil.light();
+                if (value) {
+                  if (Updater.latestVersion == null) {
+                    await Updater.check();
+                  }
+                  if (Updater.result == Result.yes &&
+                      Updater.latestVersion != null) {
+                    await ref
+                        .read(userSettingProvider.notifier)
+                        .setIgnoreUpdateVersion(Updater.latestVersion);
+                  }
+                } else {
+                  await ref
+                      .read(userSettingProvider.notifier)
+                      .setIgnoreUpdateVersion(null);
+                }
+              },
+            ),
+          const GallerySection(title: '收藏联动'),
+          SwitchListTile(
+            key: const ValueKey('follow'),
+            value: userSetting.followAfterStar,
+            title: Text(I18n.of(context).follow_after_star),
+            onChanged: (value) async {
+              HapticUtil.light();
+              ref.read(userSettingProvider.notifier).setFollowAfterStar(value);
+            },
+          ),
+          SwitchListTile(
+            key: const ValueKey('private'),
+            value: userSetting.defaultPrivateLike,
+            title: Text(I18n.of(context).private_like_by_default),
+            onChanged: (value) async {
+              HapticUtil.light();
+              ref
+                  .read(userSettingProvider.notifier)
+                  .setDefaultPrivateLike(value);
+            },
+          ),
+          SwitchListTile(
+            key: const ValueKey('download'),
+            value: userSetting.saveAfterStar,
+            title: Text(
+              I18n.of(context).automatically_download_when_bookmarking,
+            ),
+            onChanged: (value) async {
+              HapticUtil.light();
+              ref.read(userSettingProvider.notifier).setSaveAfterStar(value);
+            },
+          ),
+          SwitchListTile(
+            key: const ValueKey('star'),
+            value: userSetting.starAfterSave,
+            title: Text(
+              I18n.of(context).automatically_bookmark_when_downloading,
+            ),
+            onChanged: (value) async {
+              HapticUtil.light();
+              ref.read(userSettingProvider.notifier).setStarAfterSave(value);
+            },
+          ),
+          SwitchListTile(
+            key: const ValueKey('tags'),
+            value: userSetting.autoTagWhenStar,
+            title: Text(I18n.of(context).automatically_tag_when_bookmarking),
+            onChanged: (value) async {
+              HapticUtil.light();
+              ref.read(userSettingProvider.notifier).setAutoTagWhenStar(value);
+            },
+          ),
+          const SizedBox(height: 8),
+        ],
       ),
     );
   }
@@ -523,7 +537,12 @@ class _SettingQualityPageState extends ConsumerState<SettingQualityPage>
                   Languages.map((e) => e.language)
                       .toList()[userSetting.languageNum],
                 ),
-                _buildLanguageTranlators(userSetting),
+                Flexible(
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: _buildLanguageTranlators(userSetting),
+                  ),
+                ),
               ],
             ),
           ),
@@ -547,8 +566,13 @@ class _SettingQualityPageState extends ConsumerState<SettingQualityPage>
             child: Row(
               children: <Widget>[
                 SizedBox(
-                  child: CircleAvatar(
-                    backgroundImage: NetworkImage(langsponsor.avatar),
+                  child: ClipOval(
+                    child: Image.network(
+                      langsponsor.avatar,
+                      fit: BoxFit.cover,
+                      errorBuilder: (_, _, _) =>
+                          const Icon(Icons.person_outline),
+                    ),
                   ),
                   width: 30,
                   height: 30,
@@ -595,8 +619,8 @@ class _SettingSelectMenuState extends State<SettingSelectMenu> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.index != widget.index || oldWidget.items != widget.items) {
       setState(() {
-        _index = widget.index;
         _items = widget.items;
+        _index = widget.index.clamp(0, _items.length - 1).toInt();
       });
     }
   }
@@ -643,13 +667,22 @@ class _SettingSelectMenuState extends State<SettingSelectMenu> {
               mainAxisSize: MainAxisSize.min,
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Row(
-                  children: [SizedBox(width: 8.0), Text("${_items[_index]}")],
+                const SizedBox(width: 8),
+                Flexible(
+                  child: Text(
+                    _items[_index],
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
                 ),
                 Icon(Icons.arrow_drop_down),
               ],
             ),
-            constraints: BoxConstraints(minWidth: 90),
+            constraints: BoxConstraints(
+              minWidth: 90,
+              minHeight: Gallery.touch,
+              maxWidth: max(90.0, MediaQuery.sizeOf(context).width * .38),
+            ),
           ),
         ),
       ),

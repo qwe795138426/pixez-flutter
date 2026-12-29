@@ -1,9 +1,16 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:pixez/component/gallery.dart';
+import 'package:pixez/i18n.dart';
 import 'package:pixez/utils/haptic_util.dart';
 
-/// Top-bar button that jumps to the detail (author info) anchor of the
-/// illust detail page. Tracks whether the anchor sits below or above the
-/// current viewport and flips its chevron accordingly.
+/// Offset in the artwork pane, not the enclosing horizontal pager.
+double? detailOffset(GlobalKey anchor) {
+  final box = anchor.currentContext?.findRenderObject();
+  if (box is! RenderBox || !box.attached || !box.hasSize) return null;
+  return RenderAbstractViewport.maybeOf(box)?.getOffsetToReveal(box, 0).offset;
+}
+
 class DetailJumpButton extends StatefulWidget {
   final GlobalKey anchorKey;
   final ScrollController scrollController;
@@ -19,8 +26,9 @@ class DetailJumpButton extends StatefulWidget {
 }
 
 class _DetailJumpButtonState extends State<DetailJumpButton> {
-  bool _anchorBelow = true;
-  double? _screenH;
+  bool _up = false;
+  bool _scheduled = false;
+  int _request = 0;
 
   @override
   void initState() {
@@ -31,7 +39,18 @@ class _DetailJumpButtonState extends State<DetailJumpButton> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _screenH = MediaQuery.of(context).size.height;
+    _onScroll();
+  }
+
+  @override
+  void didUpdateWidget(DetailJumpButton oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.scrollController != widget.scrollController) {
+      oldWidget.scrollController.removeListener(_onScroll);
+      widget.scrollController.addListener(_onScroll);
+      _request++;
+    }
+    _onScroll();
   }
 
   @override
@@ -41,78 +60,80 @@ class _DetailJumpButtonState extends State<DetailJumpButton> {
   }
 
   void _onScroll() {
-    // Notification callbacks run before the frame re-layouts, so geometry
-    // read here is stale. Defer the computation to after the next frame.
+    if (_scheduled) return;
+    _scheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _refreshAnchorState();
+      _scheduled = false;
+      if (!mounted || !widget.scrollController.hasClients) return;
+      final p = widget.scrollController.position;
+      if (!p.hasContentDimensions) return;
+      final detail = detailOffset(widget.anchorKey);
+      // A sliver of the title near the bottom isn't a visit to details yet.
+      final inset = MediaQuery.paddingOf(context).top + 72;
+      final up =
+          p.pixels > p.minScrollExtent + 1 &&
+          (p.extentAfter < 1 ||
+              (detail != null && detail - p.pixels <= inset + 1));
+      if (up != _up) setState(() => _up = up);
     });
     WidgetsBinding.instance.ensureVisualUpdate();
   }
 
-  /// Recompute the anchor direction from fresh layout; rebuild on change.
-  /// Safe to call from async completions and post-frame callbacks.
-  void _refreshAnchorState() {
-    final ro = widget.anchorKey.currentContext?.findRenderObject();
-    if (ro is! RenderBox || !ro.attached || !ro.hasSize) return;
-    final below = ro.localToGlobal(Offset.zero).dy > (_screenH ?? 800);
-    if (below != _anchorBelow) {
-      _anchorBelow = below;
-      if (mounted) setState(() {});
-    }
-  }
-
-  Future<void> _reveal() async {
-    final anchorContext = widget.anchorKey.currentContext;
-    final ro = anchorContext?.findRenderObject();
-    if (anchorContext == null || ro is! RenderBox || !ro.attached) return;
-    await Scrollable.ensureVisible(
-      anchorContext,
-      duration: const Duration(milliseconds: 300),
-      curve: Curves.easeInOut,
-      alignment: 0.5,
-    );
-    // clamped = anchor still below the viewport (related-works grid still
-    // loading -> max extent too small). wait once and correct, else stay.
-    // note: a successful landing puts the anchor top at ~screenH/2 - h/2.
-    if (ro.localToGlobal(Offset.zero).dy > (_screenH ?? 800) - 24) {
-      await Future.delayed(const Duration(milliseconds: 600));
-      if (!mounted || !ro.attached) return;
-      await Scrollable.ensureVisible(
-        anchorContext,
-        duration: const Duration(milliseconds: 300),
-        curve: Curves.easeInOut,
-        alignment: 0.5,
-      );
-    }
-  }
-
   Future<void> _jump() async {
-    HapticUtil.selectionClick();
-    final anchorContext = widget.anchorKey.currentContext;
-    final ro = anchorContext?.findRenderObject();
-    if (anchorContext != null && ro != null && ro.attached) {
-      await _reveal();
-      _refreshAnchorState();
+    final controller = widget.scrollController;
+    if (!controller.hasClients || !controller.position.hasContentDimensions)
       return;
+    HapticUtil.selectionClick();
+    final request = ++_request;
+    final up = _up;
+    final duration = Gallery.motion(context, Gallery.turn);
+    final inset = MediaQuery.paddingOf(context).top + 72;
+    // Lazy lists can refine both extents during a jump. A restored manga
+    // can also have a negative minimum, so zero isn't necessarily page one.
+    for (var pass = 0; pass < 3; pass++) {
+      final p = controller.position;
+      final detail = detailOffset(widget.anchorKey);
+      final target = up
+          ? p.minScrollExtent
+          : (detail == null
+                ? p.maxScrollExtent
+                : (detail - inset).clamp(p.minScrollExtent, p.maxScrollExtent));
+      if ((target - p.pixels).abs() < 1) break;
+      if (pass == 0 && duration != Duration.zero) {
+        await controller.animateTo(
+          target,
+          duration: duration,
+          curve: Gallery.curve,
+        );
+      } else {
+        controller.jumpTo(target);
+      }
+      // animateTo also completes when a finger cancels it. Only refine a
+      // completed jump, never override the reader's next gesture.
+      if (!mounted || request != _request || !controller.hasClients) return;
+      final current = controller.position;
+      if ((current.pixels -
+                  target.clamp(
+                    current.minScrollExtent,
+                    current.maxScrollExtent,
+                  ))
+              .abs() >
+          1)
+        return;
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted ||
+          request != _request ||
+          !controller.hasClients ||
+          controller.position.isScrollingNotifier.value)
+        return;
     }
-    // anchor not laid out yet (below many pages in expanded view):
-    // jump to the bottom to force layout of the tail, then fine-position
-    final pos = widget.scrollController.position;
-    await widget.scrollController.animateTo(
-      pos.maxScrollExtent,
-      duration: const Duration(milliseconds: 300),
-      curve: Curves.easeOut,
-    );
-    await Future.delayed(const Duration(milliseconds: 100));
-    await _reveal();
-    _refreshAnchorState();
+    _onScroll();
   }
 
   @override
-  Widget build(BuildContext context) {
-    return IconButton(
-      icon: Icon(_anchorBelow ? Icons.expand_more : Icons.expand_less),
-      onPressed: _jump,
-    );
-  }
+  Widget build(BuildContext context) => IconButton(
+    tooltip: _up ? I18n.of(context).backToArtworkTop : I18n.of(context).detail,
+    icon: Icon(_up ? Icons.expand_less : Icons.expand_more),
+    onPressed: _jump,
+  );
 }

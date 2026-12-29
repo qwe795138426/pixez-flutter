@@ -16,13 +16,18 @@
 
 import 'dart:io';
 
+import 'package:bot_toast/bot_toast.dart';
+
 import 'package:dio/dio.dart';
 import 'package:freezed_annotation/freezed_annotation.dart';
+import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:pixez/models/error_message.dart';
 import 'package:pixez/models/illust.dart';
 import 'package:pixez/models/illust_series_detail.dart';
 import 'package:pixez/network/api_client.dart';
 import 'package:pixez/page/history/history_store.dart';
+import 'package:pixez/page/user/bookmark/bookmark_changes.dart';
+import 'package:pixez/store/account_store.dart';
 import 'package:pixez/store/user_setting.dart';
 import 'package:pixez/utils/haptic_util.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
@@ -49,15 +54,54 @@ abstract class IllustStoreState with _$IllustStoreState {
 class IllustStore extends _$IllustStore {
   @override
   IllustStoreState build(int id, Illusts? illusts) {
-    final bookmarked = illusts?.isBookmarked ?? false;
+    final session = ref.read(bookmarkSessionProvider);
+    ref.watch(accountStoreProvider.select((s) => s.now?.userId));
+    final snapshot = session.snapshot;
+    final bookmarked =
+        illusts != null &&
+        session.seed(illusts, false, id, illusts.isBookmarked);
+    illusts?.isBookmarked = bookmarked;
+    final changes = ref.read(bookmarkChangesProvider).stream.listen((change) {
+      if (!change.novel &&
+          change.id == id &&
+          change.account == snapshot.account &&
+          change.session == snapshot.revision &&
+          session.isCurrent(snapshot)) {
+        _revision++;
+        _update(change.restrict != null);
+      }
+    });
+    ref.onDispose(changes.cancel);
     return IllustStoreState(
       illusts: illusts,
+      // An id-only page has no seed to fall back to if its session changes.
+      // Expose the existing retry action instead of an endless spinner.
+      errorMessage: illusts == null && _fetchRevision > 0
+          ? 'Account changed'
+          : null,
       isBookmark: bookmarked,
       state: bookmarked ? 2 : 0,
     );
   }
 
+  void _update(bool value) {
+    state.illusts?.isBookmarked = value;
+    illusts?.isBookmarked = value;
+    state = state.copyWith(isBookmark: value, state: value ? 2 : 0);
+  }
+
+  BookmarkSessionSnapshot? _saving;
+  int _fetchRevision = 0;
+  int _revision = 0;
+
   Future<void> fetch() async {
+    final revision = _revision;
+    final session = ref.read(bookmarkSessionProvider);
+    final snapshot = session.snapshot;
+    final request = ++_fetchRevision;
+    bool currentRequest() =>
+        ref.mounted && session.isCurrent(snapshot) && request == _fetchRevision;
+    final pending = _saving == snapshot;
     state = state.copyWith(errorMessage: null);
     final illusts = state.illusts;
     if (illusts == null || illusts.caption.isEmpty) {
@@ -67,8 +111,12 @@ class IllustStore extends _$IllustStore {
       }
       try {
         Response response = await apiClient.getIllustDetail(id);
-        if (!ref.mounted) return;
+        if (!currentRequest()) return;
         final result = Illusts.fromJson(response.data['illust']);
+        if (result.id != id) throw const FormatException('Artwork mismatch');
+        result.isBookmarked = pending || revision != _revision
+            ? state.isBookmark
+            : session.seed(result, false, id, result.isBookmarked);
         state = state.copyWith(
           illusts: result,
           isBookmark: result.isBookmarked,
@@ -76,7 +124,7 @@ class IllustStore extends _$IllustStore {
           captionFetching: false,
         );
       } on DioException catch (e) {
-        if (!ref.mounted) return;
+        if (!currentRequest()) return;
         state = state.copyWith(captionFetching: false);
         if (captionEmtpyCase) {
           state = state.copyWith(captionFetchError: true);
@@ -99,6 +147,13 @@ class IllustStore extends _$IllustStore {
             state = state.copyWith(errorMessage: e.toString());
           }
         }
+      } catch (_) {
+        if (!currentRequest()) return;
+        state = state.copyWith(
+          captionFetching: false,
+          captionFetchError: captionEmtpyCase,
+          errorMessage: captionEmtpyCase ? null : 'Invalid artwork',
+        );
       }
     }
     final current = state.illusts;
@@ -110,7 +165,7 @@ class IllustStore extends _$IllustStore {
     if (current?.series != null && state.illustSeriesDetailResponse == null) {
       try {
         Response response = await apiClient.illustSeriesIllust(id);
-        if (!ref.mounted) return;
+        if (!currentRequest()) return;
         final result = IllustSeriesDetailResponse.fromJson(response.data);
         state = state.copyWith(illustSeriesDetailResponse: result);
       } catch (e) {
@@ -120,11 +175,13 @@ class IllustStore extends _$IllustStore {
   }
 
   Future<bool> followAfterStar() async {
+    final session = ref.read(bookmarkSessionProvider);
+    final snapshot = session.snapshot;
     final illusts = state.illusts;
     try {
       if (!(illusts!.user.isFollowed ?? false)) {
         await apiClient.postFollowUser(illusts.user.id, "public");
-        if (!ref.mounted) return false;
+        if (!ref.mounted || !session.isCurrent(snapshot)) return false;
         illusts.user.isFollowed = true;
         return true;
       }
@@ -150,36 +207,53 @@ class IllustStore extends _$IllustStore {
     bool force = false,
   }) async {
     final illusts = state.illusts;
-    if (illusts == null) return false;
-    state = state.copyWith(state: 1);
-    if (force || !illusts.isBookmarked) {
-      try {
-        await apiClient.postLikeIllust(
-          illusts.id,
-          restrict,
-          tags ?? _autoTagsWhenStar(),
-        );
-        if (!ref.mounted) return false;
-        illusts.isBookmarked = true;
-        state = state.copyWith(isBookmark: true, state: 2);
+    if (illusts == null || illusts.id != id) return false;
+    final previous = state.isBookmark;
+    final session = ref.read(bookmarkSessionProvider);
+    final snapshot = session.snapshot;
+    if (!session.begin(snapshot, novel: false, id: id)) return false;
+    final target = force || !previous;
+    final link = ref.keepAlive();
+    _saving = snapshot;
+    _revision++;
+    try {
+      // Only the owner renders the optimistic value. Shared models stay
+      // committed until success, so an account switch cannot inherit it.
+      state = state.copyWith(isBookmark: target, state: target ? 2 : 0);
+      final submittedTags = target ? tags ?? _autoTagsWhenStar() : null;
+      if (force) BotToast.showText(text: '正在保存收藏修改');
+      if (target) {
         HapticUtil.medium();
-        return true;
-      } catch (e) {}
-    } else {
-      try {
-        await apiClient.postUnLikeIllust(illusts.id);
-        if (!ref.mounted) return false;
-        illusts.isBookmarked = false;
-        state = state.copyWith(isBookmark: false, state: 0);
+        await apiClient.postLikeIllust(illusts.id, restrict, submittedTags);
+      } else {
         HapticUtil.light();
-        return false;
-      } catch (e) {}
+        await apiClient.postUnLikeIllust(illusts.id);
+      }
+      if (!ref.mounted || !session.isCurrent(snapshot)) return false;
+      session.commit(false, id, target);
+      _update(target);
+      if (force) BotToast.showText(text: '收藏修改已保存');
+      if (snapshot.account != null) {
+        ref.read(bookmarkChangesProvider).add((
+          account: snapshot.account!,
+          session: snapshot.revision,
+          novel: false,
+          id: id,
+          restrict: target ? restrict : null,
+          tags: submittedTags,
+        ));
+      }
+      return target && ref.mounted;
+    } catch (_) {
+      if (ref.mounted && session.isCurrent(snapshot)) {
+        _update(previous);
+        BotToast.showText(text: '收藏操作失败，请重试');
+      }
+      return false;
+    } finally {
+      session.finish(snapshot, novel: false, id: id);
+      if (_saving == snapshot) _saving = null;
+      link.close();
     }
-    if (!ref.mounted) return false;
-    state = state.copyWith(
-      state: illusts.isBookmarked ? 2 : 0,
-      isBookmark: illusts.isBookmarked,
-    );
-    return illusts.isBookmarked;
   }
 }

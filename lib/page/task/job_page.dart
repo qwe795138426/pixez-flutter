@@ -84,20 +84,7 @@ class _JobPageState extends ConsumerState<JobPage>
     if (mounted) {
       setState(() {
         if (currentIndex == 1) {
-          _list = fetcher.queue
-              .where((element) => fetcher.urlPool.contains(element.url))
-              .map(
-                (e) => TaskPersist(
-                  userName: e.illusts?.user.name ?? "",
-                  title: e.illusts?.title ?? "",
-                  url: e.url ?? "",
-                  userId: e.illusts?.user.id ?? 0,
-                  illustId: e.illusts?.id ?? 0,
-                  fileName: e.fileName ?? "",
-                  status: 1,
-                ),
-              )
-              .toList();
+          _list = fetcher.runningTasks;
         }
       });
     }
@@ -330,20 +317,7 @@ class _JobPageState extends ConsumerState<JobPage>
           setState(() {
             this.currentIndex = index;
             if (currentIndex == 1) {
-              _list = fetcher.queue
-                  .where((element) => fetcher.urlPool.contains(element.url))
-                  .map(
-                    (e) => TaskPersist(
-                      userName: e.illusts?.user.name ?? "",
-                      title: e.illusts?.title ?? "",
-                      url: e.url ?? "",
-                      userId: e.illusts?.user.id ?? 0,
-                      illustId: e.illusts?.id ?? 0,
-                      fileName: e.fileName ?? "",
-                      status: 1,
-                    ),
-                  )
-                  .toList();
+              _list = fetcher.runningTasks;
             } else {
               _refresh();
             }

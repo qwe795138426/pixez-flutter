@@ -40,28 +40,29 @@ class BookMarkTagStore extends _$BookMarkTagStore {
     return const BookMarkTagState();
   }
 
-  Future<void> fetch() async {
+  Future<bool> fetch() async {
     nextUrl = null;
     try {
       var result = await apiClient.getUserBookmarkTagsIllust(
         id,
         restrict: restrict,
       );
-      if (!ref.mounted) return;
+      if (!ref.mounted) return false;
       nextUrl = result.nextUrl;
       state = state.copyWith(bookmarkTags: [...result.bookmarkTags]);
       controller?.finishRefresh(IndicatorResult.success);
+      return true;
     } catch (e) {
-      if (!ref.mounted) return;
-      controller?.finishRefresh(IndicatorResult.fail);
+      if (ref.mounted) controller?.finishRefresh(IndicatorResult.fail);
+      return false;
     }
   }
 
-  Future<void> next() async {
+  Future<bool> next() async {
     if (nextUrl != null && nextUrl!.isNotEmpty) {
       try {
         final result = await apiClient.getNext(nextUrl!);
-        if (!ref.mounted) return;
+        if (!ref.mounted) return false;
         var r = IllustBookmarkTagsResponse.fromJson(result.data);
         nextUrl = r.nextUrl;
         state = state.copyWith(
@@ -71,11 +72,12 @@ class BookMarkTagStore extends _$BookMarkTagStore {
           nextUrl == null ? IndicatorResult.noMore : IndicatorResult.success,
         );
       } catch (e) {
-        if (!ref.mounted) return;
-        controller?.finishLoad(IndicatorResult.fail);
+        if (ref.mounted) controller?.finishLoad(IndicatorResult.fail);
+        return false;
       }
     } else {
       controller?.finishLoad(IndicatorResult.noMore);
     }
+    return true;
   }
 }

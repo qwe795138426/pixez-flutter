@@ -336,5 +336,9 @@
   "date_preset_6months": "6 أشهر",
   "date_preset_1year": "سنة واحدة",
   "date_preset_custom": "نطاق مخصص",
-  "related_users": "مستخدمون ذوو صلة"
+  "related_users": "مستخدمون ذوو صلة",
+  "galleryReadingShelf": "متابعة القراءة",
+  "galleryEnterFullscreen": "ملء الشاشة",
+  "galleryExitFullscreen": "الخروج من ملء الشاشة",
+  "galleryLatestRanking": "الأحدث"
 }

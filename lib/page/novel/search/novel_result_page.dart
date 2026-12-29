@@ -5,6 +5,7 @@ import 'package:pixez/models/tags.dart';
 import 'package:pixez/network/api_client.dart';
 import 'package:pixez/page/novel/search/novel_result_list.dart';
 import 'package:pixez/page/painter/painter_list.dart';
+import 'package:pixez/page/search/search_scope.dart';
 import 'package:pixez/store/tag_history_store.dart';
 import 'package:pixez/utils/haptic_util.dart';
 
@@ -31,6 +32,7 @@ class _NovelResultPageState extends ConsumerState<NovelResultPage> {
               name: widget.word,
               translatedName: widget.translatedName ?? "",
             ),
+            type: SearchScope.novel.index,
           );
     });
   }
@@ -47,7 +49,7 @@ class _NovelResultPageState extends ConsumerState<NovelResultPage> {
               HapticUtil.selectionClick();
             },
             tabs: [
-              Tab(child: Text('Novel')),
+              Tab(child: Text(I18n.of(context).novel)),
               Tab(child: Text(I18n.of(context).painter)),
             ],
           ),

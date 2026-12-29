@@ -14,80 +14,77 @@
  *
  */
 
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:pixez/component/gallery.dart';
 import 'package:pixez/component/pixiv_image.dart';
-import 'package:pixez/er/hoster.dart';
 import 'package:pixez/models/spotlight_response.dart';
 import 'package:pixez/page/soup/soup_page.dart';
 
+/// A single editorial thumbnail with a real caption, never text on a gradient.
 class SpotlightCard extends StatelessWidget {
+  const SpotlightCard({
+    super.key,
+    required this.spotlight,
+    this.compact = false,
+    this.heroTag,
+  });
   final SpotlightArticle spotlight;
-
-  const SpotlightCard({Key? key, required this.spotlight}) : super(key: key);
+  final bool compact;
+  final String? heroTag;
 
   @override
   Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    Widget image = ClipRRect(
+      borderRadius: Gallery.radius,
+      child: PixivImage(spotlight.thumbnail, fit: BoxFit.cover, fade: false),
+    );
+    if (heroTag != null) image = Hero(tag: heroTag!, child: image);
+    final caption = Text(
+      spotlight.title,
+      style: text.titleSmall,
+      maxLines: 2,
+      overflow: TextOverflow.ellipsis,
+    );
     return Padding(
-      padding: EdgeInsets.all(4.0),
-      child: GestureDetector(
-        onTap: () async {
-          Navigator.of(context)
-              .push(MaterialPageRoute(builder: (BuildContext context) {
-            return SoupPage(url: spotlight.articleUrl, spotlight: spotlight);
-          }));
-        },
-        child: Container(
-          height: 230,
-          child: Stack(
-            children: <Widget>[
-              Align(
-                alignment: Alignment.bottomCenter,
-                child: Container(
-                  width: 160.0,
-                  height: 90.0,
-                  decoration: BoxDecoration(
-                      color: Theme.of(context).splashColor,
-                      borderRadius: BorderRadius.all(Radius.circular(8.0))),
-                  child: Align(
-                    alignment: AlignmentDirectional.bottomCenter,
-                    child: ListTile(
-                        title: Text(
-                          spotlight.title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        subtitle: Text(
-                          spotlight.pureTitle,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        )),
-                  ),
-                ),
+      padding: const EdgeInsets.all(4),
+      child: Material(
+        type: MaterialType.transparency,
+        child: InkWell(
+          borderRadius: Gallery.radius,
+          onTap: () => Navigator.of(context).push(
+            MaterialPageRoute(
+              builder: (_) => SoupPage(
+                url: spotlight.articleUrl,
+                spotlight: spotlight,
+                heroTag: heroTag,
               ),
-              Align(
-                alignment: Alignment.topCenter,
-                child: Card(
-                  elevation: 8.0,
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.all(Radius.circular(16.0))),
-                  child: Container(
-                    child: CachedNetworkImage(
-                      imageUrl: spotlight.thumbnail,
-                      httpHeaders: Hoster.header(url: spotlight.thumbnail),
-                      fit: BoxFit.cover,
-                      height: 150.0,
-                      cacheManager: pixivCacheManager,
-                      width: 150.0,
-                    ),
-                    height: 150.0,
-                    width: 150.0,
-                  ),
-                  clipBehavior: Clip.antiAlias,
-                ),
-              )
-            ],
+            ),
           ),
+          child: compact
+              ? Row(
+                  children: [
+                    SizedBox(width: 88, height: 60, child: image),
+                    const SizedBox(width: 12),
+                    Expanded(child: caption),
+                  ],
+                )
+              : Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    AspectRatio(aspectRatio: 1.65, child: image),
+                    const SizedBox(height: Gallery.gap),
+                    caption,
+                    if (spotlight.pureTitle.isNotEmpty &&
+                        spotlight.pureTitle != spotlight.title)
+                      Text(
+                        spotlight.pureTitle,
+                        style: text.bodySmall,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                  ],
+                ),
         ),
       ),
     );

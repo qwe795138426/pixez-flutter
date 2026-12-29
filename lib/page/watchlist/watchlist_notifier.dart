@@ -25,11 +25,12 @@ class WatchlistStore extends _$WatchlistStore {
   );
   @override
   WatchlistState build() {
+    ref.onDispose(controller.dispose);
     return const WatchlistState();
   }
 
   Future<void> fetch() async {
-    state = state.copyWith(isLoading: true);
+    state = state.copyWith(isLoading: true, errorMessage: null);
     try {
       final response = await apiClient.watchListManga();
       if (!ref.mounted) return;
@@ -38,7 +39,11 @@ class WatchlistStore extends _$WatchlistStore {
       controller.finishRefresh(
         nextUrl != null ? IndicatorResult.success : IndicatorResult.noMore,
       );
-      state = state.copyWith(mangaSeries: data.series, isLoading: false);
+      state = state.copyWith(
+        model: data,
+        mangaSeries: data.series,
+        isLoading: false,
+      );
     } catch (e) {
       if (!ref.mounted) return;
       controller.finishRefresh(IndicatorResult.fail);

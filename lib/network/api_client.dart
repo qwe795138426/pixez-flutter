@@ -65,7 +65,10 @@ class ApiClient {
     maxStale: const Duration(days: 1),
     priority: CachePriority.normal,
     cipher: null,
-    keyBuilder: CacheOptions.defaultCacheKeyBuilder,
+    keyBuilder: ({required url, headers, body}) {
+      final session = headers?[HttpHeaders.authorizationHeader] ?? headers?['Authorization'] ?? '';
+      return sha256.convert(utf8.encode(jsonEncode([url.toString(),session, headers?[HttpHeaders.acceptLanguageHeader]]))).toString();
+    },
     allowPostMethod: false,
   );
 
@@ -121,8 +124,8 @@ class ApiClient {
               },
             ),
           )
-          ..interceptors.add(DioCacheInterceptor(options: options))
-          ..interceptors.add(RefreshTokenInterceptor());
+          ..interceptors.add(RefreshTokenInterceptor())
+          ..interceptors.add(DioCacheInterceptor(options: options));
     if (kDebugMode) {
       httpClient.interceptors.add(
         LogInterceptor(
@@ -171,9 +174,10 @@ class ApiClient {
     );
   }
 
-  Future<Response> webviewNovel(int novel_id) async {
+  Future<Response> webviewNovel(int novel_id, {CancelToken? cancelToken}) async {
     return httpClient.get(
       "/webview/v2/novel",
+      cancelToken: cancelToken,
       queryParameters: notNullMap({"id": novel_id}),
     );
   }

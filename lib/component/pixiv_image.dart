@@ -14,7 +14,20 @@
  *
  */
 
+import 'dart:async';
+import 'dart:convert';
 import 'dart:math';
+import 'dart:typed_data';
+
+import 'package:pixez/network/network_mode.dart';
+
+import 'package:crypto/crypto.dart';
+import 'package:flutter/rendering.dart' show RenderAbstractViewport;
+import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:pixez/store/account_store.dart';
+import 'package:pixez/component/image_activity.dart';
+
+import 'package:pixez/component/feed_preview.dart';
 
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:dio/dio.dart';
@@ -50,12 +63,34 @@ class PixEzCacheHeaderData {
   PixEzCacheHeaderData({required this.key, required this.quality});
 }
 
-class PixivImage extends StatefulWidget {
+/// The cover owns the aspect ratio; the image owns the retry action.
+class CoverRetryScope extends InheritedWidget {
+  const CoverRetryScope({
+    required this.url,
+    required this.ready,
+    required this.onChanged,
+    required super.child,
+  });
+
+  final String url;
+  final bool ready;
+  final ValueChanged<bool> onChanged;
+
+  @override
+  bool updateShouldNotify(CoverRetryScope oldWidget) =>
+      oldWidget.ready != ready || oldWidget.url != url;
+}
+
+class PixivImage extends StatelessWidget {
   final String url;
   final Widget? placeWidget;
+  final Widget? errorPlaceholder;
+  final String? previewUrl;
   final bool fade;
   final BoxFit? fit;
   final bool? enableMemoryCache;
+  final int? decodeWidth;
+  final bool fitDecodeToLayout;
   final double? height;
   final double? width;
   final String? host;
@@ -64,9 +99,13 @@ class PixivImage extends StatefulWidget {
   PixivImage(
     this.url, {
     this.placeWidget,
+    this.errorPlaceholder,
+    this.previewUrl,
     this.fade = true,
     this.fit,
     this.enableMemoryCache,
+    this.decodeWidth,
+    this.fitDecodeToLayout = false,
     this.height,
     this.host,
     this.width,
@@ -74,10 +113,20 @@ class PixivImage extends StatefulWidget {
   });
 
   @override
-  _PixivImageState createState() => _PixivImageState();
+  Widget build(BuildContext context) {
+    // Gate the subscriptions and retry state as well as the decoded image.
+    final loader = _ImageLoader(this);
+    return decodeWidth != null && !fitDecodeToLayout
+        ? FeedPreview(child: loader)
+        : loader;
+  }
 
   static Dio? _cacheDio;
-  static final _networkRevision = ValueNotifier<int>(0);
+  static final _networkRevision = ImageActivity.instance.recovery;
+
+  @visibleForTesting
+  static bool get debugRecoveryIdle =>
+      _PixivImageState._waiting.isEmpty && _PixivImageState._drain == null;
 
   static Future<void> generatePixivCache() async {
     final userSetting = appContainer.read(userSettingProvider);
@@ -146,145 +195,549 @@ class PixivImageInterceptor extends Interceptor {
   }
 }
 
-class _PixivImageState extends State<PixivImage> {
+class _ImageLoader extends StatefulWidget {
+  _ImageLoader(this.image) : super(key: ValueKey(image.url));
+  final PixivImage image;
+
+  @override
+  State<_ImageLoader> createState() => _PixivImageState();
+}
+
+class _PixivImageState extends State<_ImageLoader> {
+  // Pace reconnects across tiles, not just across platform network events.
+  // The cache manager still coalesces requests for identical byte keys.
+  static final _waiting = <_PixivImageState>{};
+  static Timer? _drain;
+  int _recoveries = 0;
+  int _retryPointers = 0;
+  bool _deferredRecovery = false;
+  bool _recoverOnReturn = false;
+  bool _waitingForResume = false;
+  ScrollPosition? _parked;
+  bool _checkingPosition = false;
+
+  // Only a failed tile with an unspent reconnect listens for re-entry. Never
+  // poll or occupy the paced queue while it stays outside the viewport.
+  void _afterScroll() {
+    if (_checkingPosition) return;
+    _checkingPosition = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _checkingPosition = false;
+      if (!mounted || _parked == null) return;
+      if (_visibleForRecovery()) _queueRecovery();
+    });
+  }
+
+  void _watchPosition(ScrollPosition? position) {
+    if (position == _parked) return;
+    _parked?.removeListener(_afterScroll);
+    _parked = position;
+    position?.addListener(_afterScroll);
+  }
+
+  void _releaseRetry(PointerEvent event) {
+    if (--_retryPointers == 0 && _deferredRecovery) {
+      _deferredRecovery = false;
+      // A completed tap cancels the queue; a cancelled tap still recovers.
+      _queueRecovery();
+    }
+  }
+
+  void _resumeRecovery() {
+    if (ImageActivity.instance.paused) return;
+    _cancelRecovery();
+    _queueRecovery();
+  }
+
+  void _cancelRecovery() {
+    _watchPosition(null);
+    if (_waitingForResume) {
+      ImageActivity.instance.removeListener(_resumeRecovery);
+      _waitingForResume = false;
+    }
+    _deferredRecovery = false;
+    _recoverOnReturn = false;
+    _waiting.remove(this);
+    if (_waiting.isEmpty) {
+      _drain?.cancel();
+      _drain = null;
+    }
+  }
+
+  void _queueRecovery() {
+    if (_recoveries >= 2 || _waitingForResume) return;
+    _watchPosition(null);
+    // A reconnect may already have been delivered when the app pauses.
+    // Park only that work, without polling or rebroadcasting to other tiles.
+    if (ImageActivity.instance.paused) {
+      _waitingForResume = true;
+      ImageActivity.instance.addListener(_resumeRecovery);
+      return;
+    }
+    _waiting.add(this);
+    _drain ??= Timer.periodic(const Duration(milliseconds: 100), (_) {
+      // Recheck at dispatch, not at enqueue: cached sliver children and
+      // routes animating out can still be mounted several ticks later.
+      while (_waiting.isNotEmpty) {
+        final tile = _waiting.first;
+        tile._cancelRecovery();
+        if (!tile._visibleForRecovery()) continue;
+        tile._retry(automatic: true);
+        break;
+      }
+    });
+  }
+
+  bool get _pageActive =>
+      ModalRoute.isCurrentOf(context) != false &&
+      TickerMode.valuesOf(context).enabled;
+
+  bool get _coverPreview {
+    final scope = context.getInheritedWidgetOfExactType<CoverRetryScope>();
+    return scope != null && scope.url != widget.image.url;
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // Rebuilding the primary cover may remount a failed preview. Restore its
+    // last consumed signal and budget, not a permanent ban on transient errors.
+    if (!_failed && _attempt == 0 && _coverPreview) {
+      final marker = PageStorage.maybeOf(context)
+          ?.readState(context, identifier: ('failedCoverPreview', _key));
+      if (marker case (int revision, int spent)) {
+        _failed = _transient = true;
+        _recoveries = spent;
+        _loadRevision = revision;
+        if (revision != PixivImage._networkRevision.value) _queueRecovery();
+      }
+    }
+    if (_parked != null) _afterScroll();
+    if (_recoverOnReturn && _pageActive) {
+      _recoverOnReturn = false;
+      _queueRecovery();
+    }
+  }
+
+  bool _visibleForRecovery() {
+    if (!mounted) return false;
+    if (ImageActivity.instance.paused) {
+      _queueRecovery();
+      return false;
+    }
+    if (!_pageActive) {
+      // Keep one notification on the tile, not a timer or a queue reference.
+      // A popped route disposes it; a retained route checks geometry on return.
+      _watchPosition(null);
+      _recoverOnReturn = true;
+      return false;
+    }
+    // A failed thumbnail has no paint area of its own; use the actual cover.
+    final box = _coverPreview
+        ? context
+              .getElementForInheritedWidgetOfExactType<CoverRetryScope>()
+              ?.findRenderObject()
+        : context.findRenderObject();
+    if (box is! RenderBox || !box.attached || !box.hasSize) return false;
+    final RenderObject? viewport = RenderAbstractViewport.maybeOf(box);
+    if (viewport is! RenderBox) return true;
+    final bounds =
+        box.localToGlobal(Offset.zero, ancestor: viewport) & box.size;
+    if (bounds.overlaps(Offset.zero & viewport.size)) return true;
+    _watchPosition(Scrollable.maybeOf(context)?.position);
+    return false;
+  }
+
   int _attempt = 0;
   bool _failed = false;
+  int? _failureStatus;
   bool _retrying = false;
   int _loadRevision = 0;
 
   void _networkChanged() {
-    if (_failed) _retry();
+    if (!mounted) return;
+    if (_key != PixivProvider.key(widget.image.url)) {
+      _recoveries = 0;
+      setState(_reset);
+    } else if (_failed && _transient) {
+      _queueRecovery();
+    }
   }
 
-  Future<void> _retry() async {
-    if (_retrying || !mounted) return;
+  bool _transient = false;
+  late PixivImageRequest _request;
+  String get _key => _request.key;
+  late final ProviderSubscription<String?> _account;
+  late final ProviderSubscription<String> _source;
+
+  void _reportRetry(bool visible) {
+    final scope = context.getInheritedWidgetOfExactType<CoverRetryScope>();
+    if (scope == null || scope.url != widget.image.url) return;
+    // The error builder can run during sliver layout. Don't rebuild a parent
+    // in place, or publish a failure already retried or recycled.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _failed == visible) scope.onChanged(visible);
+    });
+  }
+
+  void _reset() {
+    _cancelRecovery();
+    if (_failed) _reportRetry(false);
+    _retrying = false;
+    _request = PixivImageScope.current().request(widget.image.url);
+    _failed = false;
+    _failureStatus = null;
+    _transient = false;
+    _loadRevision = PixivImage._networkRevision.value;
+  }
+
+  Future<void> _retry({bool automatic = false}) async {
+    if (_retrying || !mounted || !_failed) return;
+    // Removing a pressed button lets the underlying artwork win the tap.
+    if (automatic && _retryPointers > 0) {
+      _deferredRecovery = true;
+      return;
+    }
+    _cancelRecovery();
+    _recoveries = automatic ? _recoveries + 1 : 0;
+    if (_coverPreview) {
+      PageStorage.maybeOf(context)
+          ?.writeState(context, null, identifier: ('failedCoverPreview', _key));
+    }
     _retrying = true;
-    final failedUrl = url;
+    final failedRequest = _request;
     try {
-      await CachedNetworkImage.evictFromCache(
-        failedUrl,
-        cacheManager: pixivCacheManager,
-      );
+      // A failed transport has no file. Only remove potentially corrupt bytes
+      // on an explicit retry after a decoder failure.
+      if (!_transient) await pixivCacheManager?.removeFile(failedRequest.key);
     } catch (_) {
-      // Recreate the image stream even if removing a stale cache entry fails.
+      // A failed cache cleanup must not disable manual retry.
     } finally {
-      _retrying = false;
-      if (mounted && url == failedUrl) {
+      if (mounted && identical(_request, failedRequest)) {
         setState(() {
-          _failed = false;
-          _loadRevision = PixivImage._networkRevision.value;
+          _reset();
           _attempt++;
         });
       }
     }
   }
 
+  // A metrics change can force layout even when the app is paused. Only
+  // defer newly mounted images; never detach an already running stream.
+  bool _deferFirstLoad = false;
+
+  void _startWhenResumed() {
+    if (!ImageActivity.instance.paused) setState(() {});
+  }
+
   @override
   void dispose() {
+    if (_deferFirstLoad)
+      ImageActivity.instance.removeListener(_startWhenResumed);
+    _cancelRecovery();
+    _account.close();
+    _source.close();
     PixivImage._networkRevision.removeListener(_networkChanged);
     super.dispose();
   }
 
-  late String url;
-  bool already = false;
-  bool? enableMemoryCache;
-  double? width;
-  double? height;
-  BoxFit? fit;
-  bool fade = true;
-  Widget? placeWidget;
-
   @override
   void initState() {
-    url = widget.url;
-    enableMemoryCache = widget.enableMemoryCache ?? true;
-    width = widget.width;
-    height = widget.height;
-    fit = widget.fit;
-    fade = widget.fade;
-    placeWidget = widget.placeWidget;
     super.initState();
-    _loadRevision = PixivImage._networkRevision.value;
+    _reset();
+    _deferFirstLoad = ImageActivity.instance.paused;
+    if (_deferFirstLoad) ImageActivity.instance.addListener(_startWhenResumed);
+    _account = appContainer.listen(
+      accountStoreProvider.select((s) => s.now?.userId),
+      (_, _) => _networkChanged(),
+    );
+    _source = appContainer.listen(
+      userSettingProvider.select((s) => s.pictureSource),
+      (_, _) => _networkChanged(),
+    );
     PixivImage._networkRevision.addListener(_networkChanged);
   }
 
   @override
-  void didUpdateWidget(covariant PixivImage oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.url != widget.url) {
-      setState(() {
-        url = widget.url;
-        _failed = false;
-        _loadRevision = PixivImage._networkRevision.value;
-        width = widget.width;
-        height = widget.height;
-      });
+  Widget build(BuildContext context) {
+    if (_deferFirstLoad) {
+      if (ImageActivity.instance.paused) {
+        final image = widget.image;
+        return SizedBox(
+          width: image.width,
+          height: image.height,
+          child: image.placeWidget is PixivImage ? null : image.placeWidget,
+        );
+      }
+      ImageActivity.instance.removeListener(_startWhenResumed);
+      _deferFirstLoad = false;
+      _loadRevision = PixivImage._networkRevision.value;
     }
+    if (!widget.image.fitDecodeToLayout)
+      return _image(widget.image.decodeWidth);
+    return LayoutBuilder(
+      builder: (context, box) {
+        if (!box.hasBoundedWidth || box.maxWidth <= 0) return _image(null);
+        final pixels = box.maxWidth * MediaQuery.devicePixelRatioOf(context);
+        return _image((pixels / 64).ceil() * 64);
+      },
+    );
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final size = min(min(width ?? 60, height ?? 60), 60.0);
-    return CachedNetworkImage(
-      key: ValueKey('$url:$_attempt'),
-      errorListener: (error) {
-        _failed = true;
-        if (_loadRevision != PixivImage._networkRevision.value) {
-          Future.microtask(_retry);
-        }
-      },
-      placeholder: (context, url) =>
-          widget.placeWidget ??
-          Container(
+  Widget _image(int? decodeWidth) {
+    final url = widget.image.url;
+    final width = widget.image.width;
+    final height = widget.image.height;
+    final previewUrl = widget.image.previewUrl;
+    final placeholder = previewUrl != null && previewUrl != url
+        ? PixivImage(
+            previewUrl,
+            width: width,
             height: height,
-            child: Center(
-              child: SizedBox(
-                width: size,
-                height: size,
-                child: const Padding(
-                  padding: const EdgeInsets.all(8.0),
-                  child: const CircularProgressIndicator(),
+            fit: widget.image.fit,
+            placeWidget: widget.image.placeWidget,
+            fade: false,
+          )
+        : widget.image.placeWidget;
+    // The cover is rebuilt on failure, retry and orientation changes. Keep
+    // just a failure marker in this route, scoped to the account/source key.
+    Widget fallback(BuildContext context) {
+      if (placeholder is PixivImage &&
+          context.getInheritedWidgetOfExactType<CoverRetryScope>()?.url ==
+              url) {
+        final id = ('failedCoverPreview', PixivProvider.key(placeholder.url));
+        if (PageStorage.maybeOf(context)?.readState(context, identifier: id) ==
+            true) {
+          return const SizedBox.shrink();
+        }
+      }
+      return placeholder!;
+    }
+
+    Widget failure() {
+      if (widget.image.errorPlaceholder != null)
+        return widget.image.errorPlaceholder!;
+      final retry = Tooltip(
+        message:
+            '${I18n.of(context).load_image_failed_click_to_reload}${_failureStatus == null ? '' : ' (HTTP $_failureStatus)'}',
+        child: Listener(
+          onPointerDown: (_) => _retryPointers++,
+          onPointerUp: _releaseRetry,
+          onPointerCancel: _releaseRetry,
+          child: TextButton.icon(
+            onPressed: _retry,
+            icon: const Icon(Icons.refresh, size: 18),
+            label: Text(I18n.of(context).retry),
+          ),
+        ),
+      );
+      if (placeholder == null)
+        return SizedBox(
+          height: height,
+          child: Center(child: retry),
+        );
+      final chip = Material(
+        color: Theme.of(context).colorScheme.surface.withValues(alpha: .9),
+        borderRadius: BorderRadius.circular(24),
+        child: retry,
+      );
+      return Stack(
+        alignment: Alignment.center,
+        children: [
+          fallback(context),
+          Positioned(
+            bottom: 4,
+            right: 4,
+            child: Builder(
+              builder: (context) {
+                final scope = context
+                    .dependOnInheritedWidgetOfExactType<CoverRetryScope>();
+                if (scope == null || scope.url != widget.image.url) return chip;
+                // Don't expose the action in the old, obstructed layout even
+                // for one frame. The preview stays visible during the resize.
+                if (!scope.ready) return const SizedBox.shrink();
+                return SafeArea(top: false, bottom: false, child: chip);
+              },
+            ),
+          ),
+        ],
+      );
+    }
+
+    // A failed Image resolves its evicted key again on TickerMode changes,
+    // bypassing the recovery queue. Keep only the retry UI until a new attempt.
+    if (_failed) {
+      if (_coverPreview) return const SizedBox.shrink();
+      return SizedBox(width: width, height: height, child: failure());
+    }
+
+    final size = min(min(width ?? 60, height ?? 60), 60.0);
+    final request = _request;
+    final key = request.key;
+    return CachedNetworkImage(
+      key: ValueKey((key, _attempt)),
+      cacheKey: key,
+      placeholder: (context, url) => placeholder != null
+          ? fallback(context)
+          : Container(
+              height: height,
+              child: Center(
+                child: SizedBox(
+                  width: size,
+                  height: size,
+                  child: const Padding(
+                    padding: const EdgeInsets.all(8.0),
+                    child: const CircularProgressIndicator(),
+                  ),
                 ),
               ),
             ),
-          ),
-      errorWidget: (context, url, error) => Container(
-        height: height,
-        child: Center(
-          child: Tooltip(
-            message:
-                '${I18n.of(context).load_image_failed_click_to_reload}${error is DioException && error.response?.statusCode != null ? ' (HTTP ${error.response!.statusCode})' : ''}',
-            child: TextButton.icon(
-              onPressed: _retry,
-              icon: const Icon(Icons.refresh, size: 18),
-              label: Text(I18n.of(context).retry),
-            ),
-          ),
-        ),
-      ),
-      fadeOutDuration: widget.fade
+      errorWidget: (context, url, error) {
+        if (mounted && !_failed && identical(request, _request)) {
+          // Only the primary cover owns a retry action. A failed thumbnail
+          // must not put another button under the toolbar or retry itself.
+          _transient = ImageFileService.transient(error);
+          if (_coverPreview) {
+            PageStorage.maybeOf(context)?.writeState(
+              context,
+              _transient ? (_loadRevision, _recoveries) : true,
+              identifier: ('failedCoverPreview', request.key),
+            );
+          } else if (placeholder != null &&
+              widget.image.errorPlaceholder == null) {
+            _reportRetry(true);
+          }
+          _failed = true;
+          _failureStatus = error is DioException
+              ? error.response?.statusCode
+              : null;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && identical(request, _request) && _failed)
+              setState(() {});
+          });
+          if (_transient && _loadRevision != PixivImage._networkRevision.value)
+            _queueRecovery();
+          if (_coverPreview) return const SizedBox.shrink();
+        }
+        return placeholder == null
+            ? const SizedBox.shrink()
+            : fallback(context);
+      },
+      fadeOutDuration: widget.image.fade
           ? const Duration(milliseconds: 1000)
           : Duration.zero,
-      fadeInDuration: widget.fade
+      fadeInDuration: widget.image.fade
           ? const Duration(milliseconds: 500)
           : Duration.zero,
-      // memCacheWidth: width?.toInt(),
-      // memCacheHeight: height?.toInt(),
-      imageUrl: url,
+      memCacheWidth: decodeWidth,
+      imageUrl: _request.resolvedUrl,
       cacheManager: pixivCacheManager,
       height: height,
       width: width,
-      fit: fit ?? BoxFit.fitWidth,
-      httpHeaders: {...Hoster.header(url: url)},
+      fit: widget.image.fit ?? BoxFit.fitWidth,
+      httpHeaders: _request.headers,
     );
   }
 }
 
+/// Capture before any awaits. Background jobs must not read the UI isolate's
+/// current account or re-resolve the source after a settings change.
+class PixivImageScope {
+  final String? accountId;
+  final String source;
+  final NetworkMode mode;
+  final String? proxyUrl;
+
+  PixivImageScope._(this.accountId, this.source, this.mode, this.proxyUrl);
+
+  factory PixivImageScope.current() {
+    final settings = appContainer.read(userSettingProvider);
+    return PixivImageScope._(
+      appContainer.read(accountStoreProvider).now?.userId,
+      settings.pictureSource,
+      settings.networkMode,
+      settings.proxyUrl,
+    );
+  }
+
+  PixivImageRequest request(String url) => PixivImageRequest._(
+    this,
+    url,
+    PixivImageSource.resolve(url, networkMode: mode, pictureSource: source),
+  );
+}
+
+class PixivImageRequest {
+  final PixivImageScope scope;
+  final String url;
+  final String resolvedUrl;
+  // Decode widths share bytes, but queries, pages and quality paths do not.
+  final String key;
+
+  PixivImageRequest._(this.scope, this.url, this.resolvedUrl)
+    : key = sha256
+          .convert(utf8.encode(jsonEncode([scope.accountId, url, resolvedUrl])))
+          .toString();
+
+  Map<String, String> get headers => {
+    ...Hoster.header(url: url),
+    PixivImageSourceInterceptor.resolved: '1',
+  };
+}
+
+class _ByteRead {
+  _ByteRead(this.result);
+  final Future<Uint8List> result;
+  bool shared = false;
+}
+
 class PixivProvider {
+  // Only in-flight reads: never retain completed image bytes or failed futures.
+  static final _byteReads =
+      Map<CacheManager, Map<String, _ByteRead>>.identity();
+
+  static String key(String url) => PixivImageScope.current().request(url).key;
+
+  static Future<Uint8List> bytes(String url) async {
+    final request = PixivImageScope.current().request(url);
+    final manager = pixivCacheManager!;
+    final reads = _byteReads.putIfAbsent(manager, () => {});
+    final read = reads[request.key];
+    if (read != null) {
+      read.shared = true;
+      return Uint8List.fromList(await read.result);
+    }
+    final pending = reads[request.key] = _ByteRead(
+      _readBytes(manager, request),
+    );
+    try {
+      // Preserve the single-consumer path: no extra copy of a large original.
+      final bytes = await pending.result;
+      return pending.shared ? Uint8List.fromList(bytes) : bytes;
+    } finally {
+      reads.remove(request.key);
+      if (reads.isEmpty) _byteReads.remove(manager);
+    }
+  }
+
+  static Future<Uint8List> _readBytes(
+    CacheManager manager,
+    PixivImageRequest request,
+  ) async {
+    final file = await manager.getSingleFile(
+      request.resolvedUrl,
+      key: request.key,
+      headers: request.headers,
+    );
+    return file.readAsBytes();
+  }
+
   static ImageProvider url(String url, {String? preUrl}) {
+    final request = PixivImageScope.current().request(url);
     return CachedNetworkImageProvider(
-      url,
-      headers: Hoster.header(url: preUrl),
+      request.resolvedUrl,
+      cacheKey: request.key,
+      headers: request.headers,
       cacheManager: pixivCacheManager,
     );
   }

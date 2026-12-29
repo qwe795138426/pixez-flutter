@@ -362,5 +362,9 @@
   "date_preset_6months": "6 ay",
   "date_preset_1year": "1 yıl",
   "date_preset_custom": "Özel tarih aralığı",
-  "related_users": "İlgili kullanıcılar"
+  "related_users": "İlgili kullanıcılar",
+  "galleryReadingShelf": "Okumaya devam et",
+  "galleryEnterFullscreen": "Tam ekrana geç",
+  "galleryExitFullscreen": "Tam ekrandan çık",
+  "galleryLatestRanking": "En yeni"
 }

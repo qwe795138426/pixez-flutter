@@ -76,11 +76,11 @@ class NovelLightingStore extends _$NovelLightingStore {
     }
   }
 
-  Future<void> next() async {
+  Future<bool> next() async {
     if (nextUrl != null && nextUrl!.isNotEmpty) {
       try {
         Response response = await apiClient.getNext(nextUrl!);
-        if (!ref.mounted) return;
+        if (!ref.mounted) return false;
         NovelRecomResponse novelRecomResponse = NovelRecomResponse.fromJson(
           response.data,
         );
@@ -89,11 +89,12 @@ class NovelLightingStore extends _$NovelLightingStore {
         state = state.copyWith(novels: [...state.novels, ...novel]);
         controller?.finishLoad(IndicatorResult.success);
       } catch (e) {
-        if (!ref.mounted) return;
-        controller?.finishLoad(IndicatorResult.fail);
+        if (ref.mounted) controller?.finishLoad(IndicatorResult.fail);
+        return false;
       }
     } else {
       controller?.finishLoad(IndicatorResult.noMore);
     }
+    return true;
   }
 }

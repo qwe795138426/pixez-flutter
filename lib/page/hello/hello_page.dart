@@ -47,6 +47,8 @@ class HelloPage extends ConsumerStatefulWidget {
 
 class _HelloPageState extends ConsumerState<HelloPage> {
   StreamSubscription? _sub;
+  late final SaveStore _saveStore;
+  late final StreamSubscription<SaveStream> _saveSubscription;
   late int index;
   late PageController _pageController;
   double? bottomNavigatorHeight = null;
@@ -55,6 +57,8 @@ class _HelloPageState extends ConsumerState<HelloPage> {
   @override
   void dispose() {
     _sub?.cancel();
+    _saveSubscription.cancel();
+    if (identical(_saveStore.ctx, context)) _saveStore.ctx = null;
     _pageController.dispose();
     super.dispose();
   }
@@ -94,11 +98,9 @@ class _HelloPageState extends ConsumerState<HelloPage> {
       initialPage: ref.read(userSettingProvider).materialWelcomePageIndex,
     );
     super.initState();
-    final saveStore = ref.read(saveStoreProvider);
-    saveStore.ctx = this.context;
-    saveStore.saveStream.listen((stream) {
-      saveStore.listenBehavior(stream);
-    });
+    _saveStore = ref.read(saveStoreProvider);
+    _saveStore.ctx = context;
+    _saveSubscription = _saveStore.saveStream.listen(_saveStore.listenBehavior);
     initLinksStream();
     initPlatformState();
   }
@@ -148,7 +150,8 @@ class _HelloPageState extends ConsumerState<HelloPage> {
           bottomNavigationBar: wide
               ? null
               : AnimatedContainer(
-                  duration: const Duration(milliseconds: 400),
+                  duration: const Duration(milliseconds: 350),
+                  curve: Curves.easeInOutCubic,
                   transform: Matrix4.translationValues(
                     0,
                     fullscreen ? bottomNavigatorHeight! : 0,
@@ -174,7 +177,11 @@ class _HelloPageState extends ConsumerState<HelloPage> {
               if (this.index == index) {
                 ref.read(topStoreProvider).setTop("${index + 1}00");
               }
-              _pageController.jumpToPage(index);
+              _pageController.animateToPage(
+                index,
+                duration: const Duration(milliseconds: 280),
+                curve: Curves.easeOutCubic,
+              );
               setState(() {
                 this.index = index;
               });
@@ -277,7 +284,13 @@ class _HelloPageState extends ConsumerState<HelloPage> {
             setState(() {
               this.index = value;
             });
-            if (_pageController.hasClients) _pageController.jumpToPage(value);
+            if (_pageController.hasClients) {
+              _pageController.animateToPage(
+                value,
+                duration: const Duration(milliseconds: 280),
+                curve: Curves.easeOutCubic,
+              );
+            }
           },
         ),
       ),

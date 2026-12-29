@@ -16,22 +16,25 @@
 
 import 'dart:async';
 import 'dart:io';
-import 'dart:ui';
 
 import 'package:bot_toast/bot_toast.dart';
 import 'package:device_info_plus/device_info_plus.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:permission_handler/permission_handler.dart';
-import 'package:pixez/component/painter_avatar.dart';
+import 'package:pixez/component/gallery.dart';
+import 'package:pixez/component/content_feedback.dart';
+import 'package:pixez/component/pixiv_image.dart';
+import 'package:pixez/page/hello/gallery_deck.dart';
+import 'package:pixez/page/user/users_page.dart';
 import 'package:pixez/constants.dart';
 import 'package:pixez_deep_link/pixez_deep_link.dart';
 import 'package:pixez/er/fetcher.dart';
 import 'package:pixez/er/leader.dart';
 import 'package:pixez/er/prefer.dart';
 import 'package:pixez/i18n.dart';
-import 'package:pixez/page/Init/guide_page.dart';
 import 'package:pixez/page/hello/new/new_page.dart';
 import 'package:pixez/page/hello/ranking/rank_page.dart';
 import 'package:pixez/page/hello/recom/recom_spotlight_page.dart';
@@ -57,9 +60,9 @@ class AndroidHelloPage extends ConsumerStatefulWidget {
 }
 
 class _AndroidHelloPageState extends ConsumerState<AndroidHelloPage> {
-  late List<Widget> _pageList;
-  DateTime? _preTime;
-  double? bottomNavigatorHeight = null;
+  late int index;
+  Timer? _exitWindow;
+  bool _canExit = false;
 
   void toggleFullscreen() {
     ref.read(fullScreenStoreProvider.notifier).toggle();
@@ -68,70 +71,157 @@ class _AndroidHelloPageState extends ConsumerState<AndroidHelloPage> {
   @override
   Widget build(BuildContext context) {
     final accountState = ref.watch(accountStoreProvider);
-    if (accountState.now != null && (Platform.isIOS || Platform.isAndroid)) {
+    final platform = defaultTargetPlatform;
+    if (accountState.now != null &&
+        (platform == TargetPlatform.iOS ||
+            platform == TargetPlatform.android)) {
       return _buildScaffold(context);
     }
     if (accountState.now == null && accountState.fetching) {
-      return Scaffold(body: Center(child: CircularProgressIndicator()));
+      return const Scaffold(body: ContentLoading());
     }
     return LoginPage();
   }
 
   Widget _buildScaffold(BuildContext context) {
-    if (bottomNavigatorHeight == null) {
-      bottomNavigatorHeight = MediaQuery.of(context).padding.bottom + 80;
-    }
     final fullscreen = ref.watch(fullScreenStoreProvider);
-    final isReturnAgainToExit = ref.watch(
+    final askBeforeExit = ref.watch(
       userSettingProvider.select((s) => s.isReturnAgainToExit),
     );
+    final strings = I18n.of(context);
+    final destinations = [
+      (strings.home, Icons.collections_outlined, Icons.collections),
+      (strings.rank, Icons.leaderboard_outlined, Icons.leaderboard),
+      (strings.quick_view, Icons.dynamic_feed_outlined, Icons.dynamic_feed),
+      (strings.search, Icons.search_rounded, Icons.search_rounded),
+      (strings.more, Icons.tune_outlined, Icons.tune_rounded),
+    ];
+    final account = ref.watch(accountStoreProvider).now!;
     return LayoutBuilder(
       builder: (context, constraints) {
         final wide = constraints.maxWidth > constraints.maxHeight;
         return PopScope(
-          onPopInvokedWithResult: (didPop, result) async {
-            ref
-                .read(userSettingProvider.notifier)
-                .setAnimContainer(!ref.read(userSettingProvider).animContainer);
-            if (didPop) return;
-            if (!isReturnAgainToExit) {
-              return;
-            }
-            if (_preTime == null ||
-                DateTime.now().difference(_preTime!) > Duration(seconds: 2)) {
-              setState(() {
-                _preTime = DateTime.now();
-              });
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(
-                  duration: Duration(seconds: 1),
-                  content: Text(I18n.of(context).return_again_to_exit),
-                ),
-              );
-            }
+          canPop: !askBeforeExit || _canExit,
+          onPopInvokedWithResult: (didPop, result) {
+            if (didPop || !askBeforeExit || _canExit) return;
+            setState(() => _canExit = true);
+            _exitWindow?.cancel();
+            _exitWindow = Timer(const Duration(seconds: 2), () {
+              if (mounted) setState(() => _canExit = false);
+            });
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                duration: const Duration(seconds: 1),
+                content: Text(strings.return_again_to_exit),
+              ),
+            );
           },
-          canPop:
-              !isReturnAgainToExit ||
-              _preTime != null &&
-                  DateTime.now().difference(_preTime!) <= Duration(seconds: 2),
           child: Scaffold(
             body: Row(
               children: [
-                if (wide) ..._buildRail(context),
-                Expanded(child: _buildPageView(context)),
+                if (wide)
+                  GalleryVisibility(
+                    visible: !fullscreen,
+                    axis: Axis.horizontal,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        NavigationRail(
+                          scrollable: true,
+                          labelType: constraints.maxHeight < 480
+                              ? NavigationRailLabelType.selected
+                              : NavigationRailLabelType.all,
+                          selectedIndex: index,
+                          onDestinationSelected: _select,
+                          trailing: IconButton(
+                            tooltip: account.name,
+                            onPressed: () => Navigator.of(context).push(
+                              MaterialPageRoute(
+                                builder: (_) =>
+                                    UsersPage(id: int.parse(account.userId)),
+                              ),
+                            ),
+                            icon: CircleAvatar(
+                              radius: 16,
+                              backgroundImage: PixivProvider.url(
+                                account.userImage,
+                              ),
+                            ),
+                          ),
+                          destinations: [
+                            for (final (label, icon, selected) in destinations)
+                              NavigationRailDestination(
+                                icon: Icon(icon),
+                                selectedIcon: Icon(selected),
+                                label: Text(label),
+                              ),
+                          ],
+                        ),
+                        const VerticalDivider(width: 1),
+                      ],
+                    ),
+                  ),
+                Expanded(
+                  key: const ValueKey('gallery-viewport'),
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      GalleryDeck(
+                        key: ValueKey(account.userId),
+                        index: index,
+                        itemBuilder: _destination,
+                      ),
+                      PositionedDirectional(
+                        end: Gallery.gutter,
+                        bottom: Gallery.gutter,
+                        child: SafeArea(
+                          top: false,
+                          left: false,
+                          child: AnimatedToggleFullscreenFAB(
+                            isFullscreen: fullscreen,
+                            toggleFullscreen: toggleFullscreen,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               ],
             ),
-            extendBody: true,
             bottomNavigationBar: wide
                 ? null
-                : AnimatedContainer(
-                    duration: const Duration(milliseconds: 400),
-                    transform: Matrix4.translationValues(
-                      0,
-                      fullscreen ? bottomNavigatorHeight! : 0,
-                      0,
+                : GalleryVisibility(
+                    visible: !fullscreen,
+                    axis: Axis.vertical,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Divider(),
+                        NavigationBar(
+                          height: 68,
+                          animationDuration: Gallery.motion(
+                            context,
+                            Gallery.controls,
+                          ),
+                          labelBehavior:
+                              MediaQuery.textScalerOf(context).scale(12) > 16 ||
+                                  constraints.maxWidth < 350
+                              ? NavigationDestinationLabelBehavior
+                                    .onlyShowSelected
+                              : NavigationDestinationLabelBehavior.alwaysShow,
+                          selectedIndex: index,
+                          onDestinationSelected: _select,
+                          destinations: [
+                            for (final (label, icon, selected) in destinations)
+                              NavigationDestination(
+                                icon: Icon(icon),
+                                selectedIcon: Icon(selected),
+                                label: label,
+                              ),
+                          ],
+                        ),
+                      ],
                     ),
-                    child: _buildNavigationBar(context),
                   ),
           ),
         );
@@ -139,189 +229,41 @@ class _AndroidHelloPageState extends ConsumerState<AndroidHelloPage> {
     );
   }
 
-  Widget _buildPageView(BuildContext context) {
-    return Stack(
-      children: [
-        _buildPageContent(context),
-        Positioned(
-          bottom: MediaQuery.of(context).padding.bottom + 16,
-          right: 16,
-          child: AnimatedToggleFullscreenFAB(
-            isFullscreen: ref.watch(fullScreenStoreProvider),
-            toggleFullscreen: toggleFullscreen,
-          ),
-        ),
-      ],
-    );
+  Widget _destination(BuildContext _, int index) => switch (index) {
+    0 => const RecomSpolightPage(),
+    1 => RankPage(),
+    2 => const NewPage(),
+    3 => const SearchPage(),
+    _ => const SettingPage(),
+  };
+
+  void _select(int target) {
+    HapticUtil.selectionClick();
+    if (target == index) {
+      ref.read(topStoreProvider).setTop('${target + 1}00');
+      return;
+    }
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() => index = target);
   }
 
-  Widget _buildNavigationBar(BuildContext context) {
-    return ClipRRect(
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
-        child: NavigationBar(
-          height: 68,
-          backgroundColor: Theme.of(context).colorScheme.surface
-              .withValues(alpha: 0.9),
-          destinations: [
-            NavigationDestination(
-              icon: Icon(Icons.home),
-              label: I18n.of(context).home,
-            ),
-            NavigationDestination(
-              icon: Icon(Icons.leaderboard),
-              label: I18n.of(context).rank,
-            ),
-            NavigationDestination(
-              icon: Icon(Icons.favorite),
-              label: I18n.of(context).quick_view,
-            ),
-            NavigationDestination(
-              icon: Icon(Icons.search),
-              label: I18n.of(context).search,
-            ),
-            NavigationDestination(
-              icon: Icon(Icons.more_horiz),
-              label: I18n.of(context).more,
-            ),
-          ],
-          selectedIndex: index,
-          onDestinationSelected: (index) {
-            HapticUtil.selectionClick();
-            if (this.index == index) {
-              ref.read(topStoreProvider).setTop("${index + 1}00");
-            }
-            setState(() {
-              this.index = index;
-            });
-            if (_pageController.hasClients) _pageController.jumpToPage(index);
-          },
-        ),
-      ),
-    );
-  }
-
-  Widget _buildPageContent(BuildContext context) {
-    return PageView.builder(
-      physics: NeverScrollableScrollPhysics(),
-      itemBuilder: (context, index) {
-        return _pageList[index];
-      },
-      onPageChanged: (index) {
-        setState(() {
-          this.index = index;
-        });
-      },
-      controller: _pageController,
-      itemCount: _pageList.length,
-    );
-  }
-
-  List<Widget> _buildRail(BuildContext context) {
-    final account = ref.watch(accountStoreProvider).now;
-    return [
-      Stack(
-        children: [
-          NavigationRail(
-            selectedIndex: index,
-            labelType: NavigationRailLabelType.all,
-            onDestinationSelected: (int index) {
-              HapticUtil.selectionClick();
-              if (this.index == index) {
-                ref.read(topStoreProvider).setTop("${index + 1}00");
-              }
-              _pageController.jumpToPage(index);
-              setState(() {
-                this.index = index;
-              });
-            },
-            destinations: <NavigationRailDestination>[
-              NavigationRailDestination(
-                icon: Icon(Icons.home),
-                label: Text(I18n.of(context).home),
-              ),
-              NavigationRailDestination(
-                icon: Icon(Icons.leaderboard),
-                label: Text(I18n.of(context).rank),
-              ),
-              NavigationRailDestination(
-                icon: Icon(Icons.favorite),
-                label: Text(I18n.of(context).quick_view),
-              ),
-              NavigationRailDestination(
-                icon: Icon(Icons.search),
-                label: Text(I18n.of(context).search),
-              ),
-              NavigationRailDestination(
-                icon: Icon(Icons.more_horiz),
-                label: Text(I18n.of(context).more),
-              ),
-            ],
-          ),
-          Positioned(
-            left: 0.0,
-            right: 0.0,
-            bottom: 0.0,
-            child: Container(
-              padding: EdgeInsets.only(
-                left: MediaQuery.of(context).padding.left,
-                bottom: MediaQuery.of(context).padding.bottom + 4.0,
-              ),
-              child: Container(
-                alignment: Alignment.center,
-                child: Container(
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    border: Border.all(
-                      color: Theme.of(context).colorScheme.primary,
-                      width: 2,
-                    ),
-                  ),
-                  child: SizedBox(
-                    width: 40,
-                    height: 40,
-                    child: account != null
-                        ? PainterAvatar(
-                            url: account.userImage,
-                            id: int.tryParse(account.userId) ?? 0,
-                          )
-                        : Container(),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ],
-      ),
-      const VerticalDivider(thickness: 1, width: 1),
-    ];
-  }
-
-  late int index;
-  late PageController _pageController;
   late StreamSubscription _intentDataStreamSubscription;
+  late final StreamSubscription<SaveStream> _saveSubscription;
+  late final SaveStore _saveStore;
   bool hasNewVersion = false;
 
   @override
   void initState() {
     ref.read(fetcherProvider).context = context;
     Constants.type = 0;
-    _pageList = [
-      RecomSpolightPage(),
-      RankPage(),
-      NewPage(),
-      SearchPage(),
-      SettingPage(),
-    ];
-    index = ref.read(userSettingProvider).materialWelcomePageIndex;
-    _pageController = PageController(initialPage: index);
+    index = ref.read(userSettingProvider).materialWelcomePageIndex.clamp(0, 4);
     super.initState();
-    final saveStore = ref.read(saveStoreProvider);
-    saveStore.ctx = this.context;
-    saveStore.saveStream.listen((stream) {
-      saveStore.listenBehavior(stream);
+    _saveStore = ref.read(saveStoreProvider);
+    _saveStore.ctx = context;
+    _saveSubscription = _saveStore.saveStream.listen(_saveStore.listenBehavior);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) initPermission(context);
     });
-    initPlatformState();
     _intentDataStreamSubscription = ReceiveSharingIntent.instance
         .getMediaStream()
         .listen(
@@ -347,6 +289,7 @@ class _AndroidHelloPageState extends ConsumerState<AndroidHelloPage> {
     ReceiveSharingIntent.instance.getInitialMedia().then((
       List<SharedMediaFile> value,
     ) {
+      if (!mounted) return;
       for (var i in value) {
         if (i.type == SharedMediaType.text) {
           _showChromeLink(i.path);
@@ -433,18 +376,19 @@ class _AndroidHelloPageState extends ConsumerState<AndroidHelloPage> {
     );
   }
 
-  late StreamSubscription _sub;
+  StreamSubscription? _sub;
 
   initPlatform() async {
     try {
       String? initLastLink = await DeepLinkPlugin.getLatestLink();
+      if (!mounted) return;
       Uri? initialLink = initLastLink != null
           ? Uri.tryParse(initLastLink)
           : null;
       if (initialLink != null) Leader.pushWithUri(context, initialLink);
-      _sub = DeepLinkPlugin.uriLinkStream.listen(
-        (Uri? link) => Leader.pushWithUri(context, link!),
-      );
+      _sub = DeepLinkPlugin.uriLinkStream.listen((Uri? link) {
+        if (mounted && link != null) Leader.pushWithUri(context, link);
+      }, onError: (Object _) {});
     } catch (e) {
       print(e);
     }
@@ -464,7 +408,7 @@ class _AndroidHelloPageState extends ConsumerState<AndroidHelloPage> {
         if (!granted.isGranted) {
           var b = await permission.request();
           if (!b.isGranted) {
-            _showPermissionDenied(context);
+            if (context.mounted) _showPermissionDenied(context);
             return;
           }
         }
@@ -490,81 +434,34 @@ class _AndroidHelloPageState extends ConsumerState<AndroidHelloPage> {
   @override
   void dispose() {
     _intentDataStreamSubscription.cancel();
-    _pageController.dispose();
-    _sub.cancel();
+    _exitWindow?.cancel();
+    _sub?.cancel();
+    _saveSubscription.cancel();
+    if (identical(_saveStore.ctx, context)) _saveStore.ctx = null;
     super.dispose();
-  }
-
-  initPlatformState() async {
-    WidgetsBinding.instance.addPostFrameCallback((timeStamp) {
-      if (mounted && Prefer.getBool('guide_enable') == null) {
-        Navigator.of(context).pushAndRemoveUntil(
-          MaterialPageRoute(builder: (context) => GuidePage()),
-          (route) => false,
-        );
-        return;
-      }
-    });
-    initPermission(context);
   }
 }
 
-// 用来实现退出全屏功能的FAB
-class AnimatedToggleFullscreenFAB extends StatefulWidget {
+/// Not a route hero: the upload action and artwork images have separate lives.
+class AnimatedToggleFullscreenFAB extends StatelessWidget {
+  const AnimatedToggleFullscreenFAB({
+    super.key,
+    required this.isFullscreen,
+    required this.toggleFullscreen,
+  });
   final bool isFullscreen;
   final Function toggleFullscreen;
 
-  const AnimatedToggleFullscreenFAB({
-    Key? key,
-    required this.isFullscreen,
-    required this.toggleFullscreen,
-  }) : super(key: key);
-
   @override
-  _AnimatedToggleFullscreenFABState createState() =>
-      _AnimatedToggleFullscreenFABState();
-}
-
-class _AnimatedToggleFullscreenFABState
-    extends State<AnimatedToggleFullscreenFAB>
-    with SingleTickerProviderStateMixin {
-  // 用动画实现滑动出现效果
-  late Animation<Offset> _offsetAnimation = Tween<Offset>(
-    begin: const Offset(0.0, 4.0),
-    end: Offset.zero,
-  ).animate(CurvedAnimation(parent: _controller, curve: Curves.linear));
-  late AnimationController _controller = AnimationController(
-    duration: const Duration(milliseconds: 400),
-    vsync: this,
+  Widget build(BuildContext context) => GalleryVisibility(
+    visible: isFullscreen,
+    child: FloatingActionButton(
+      heroTag: null,
+      elevation: 0,
+      tooltip: I18n.of(context).galleryExitFullscreen,
+      backgroundColor: Theme.of(context).colorScheme.secondaryContainer,
+      onPressed: () => toggleFullscreen(),
+      child: const Icon(Icons.close_fullscreen_rounded),
+    ),
   );
-
-  @override
-  void didUpdateWidget(covariant AnimatedToggleFullscreenFAB oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.isFullscreen != widget.isFullscreen) {
-      if (widget.isFullscreen) {
-        _controller.forward();
-      } else {
-        _controller.reverse();
-      }
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Visibility(
-      visible: widget.isFullscreen,
-      child: SlideTransition(
-        position: _offsetAnimation,
-        child: SizedBox(
-          child: FloatingActionButton(
-            onPressed: () {
-              widget.toggleFullscreen();
-            },
-            child: Container(child: Icon(Icons.close_fullscreen)),
-          ),
-        ),
-      ),
-    );
-  }
 }

@@ -7,6 +7,7 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:pixez/er/sharer.dart';
 import 'package:pixez/models/illust.dart';
 import 'package:pixez/models/illust_persist.dart';
+import 'package:pixez/models/history_import.dart';
 import 'package:pixez_saf/pixez_saf.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
@@ -84,21 +85,20 @@ class History extends Notifier<HistoryState> {
   Future<void> importData() async {
     final result = await SAFPlugin.openFile();
     if (result == null) return;
-    final json = utf8.decode(result);
-    final decoder = JsonDecoder();
-    List<dynamic> maps = decoder.convert(json);
-    maps.forEach((illust) {
-      var illustMap = Map.from(illust);
-      var illustPersist = IllustPersist(
-        illustId: illustMap['illust_id'],
-        userId: illustMap['user_id'],
-        pictureUrl: illustMap['picture_url'],
-        time: illustMap['time'],
-        title: illustMap['title'],
-        userName: illustMap['user_name'],
-      );
-      illustPersistProvider.insert(illustPersist);
-    });
+    final maps = jsonDecode(utf8.decode(result)) as List;
+    final rows = maps
+        .map(
+          (row) => IllustPersist.fromJson(row as Map<String, dynamic>).toJson(),
+        )
+        .toList();
+    await illustPersistProvider.open();
+    await mergeHistory(
+      illustPersistProvider.db,
+      tableIllustPersist,
+      cillust_id,
+      rows,
+    );
+    await fetch();
   }
 
   Future<void> exportData(BuildContext context) async {

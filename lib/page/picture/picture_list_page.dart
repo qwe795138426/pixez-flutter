@@ -17,6 +17,8 @@
 import 'package:flutter/gestures.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:pixez/component/content_feedback.dart';
+import 'package:pixez/i18n.dart';
 import 'package:pixez/lighting/lighting_store.dart';
 import 'package:pixez/models/illust.dart';
 import 'package:pixez/page/picture/illust_lighting_page.dart';
@@ -42,12 +44,14 @@ class PictureListPage extends ConsumerStatefulWidget {
 
 class _PictureListPageState extends ConsumerState<PictureListPage> {
   late PageController _pageController;
+  late final int _entryIndex;
   late int nowPosition;
   double screenWidth = 0;
 
   @override
   void initState() {
-    nowPosition = widget.illustsList.indexOf(widget.illusts);
+    _entryIndex = widget.illustsList.indexOf(widget.illusts);
+    nowPosition = _entryIndex;
     _pageController = PageController(initialPage: nowPosition);
     super.initState();
   }
@@ -81,6 +85,7 @@ class _PictureListPageState extends ConsumerState<PictureListPage> {
         child: PageView.builder(
           controller: _pageController,
           physics: swipeChangeArtwork ? null : NeverScrollableScrollPhysics(),
+          onPageChanged: (index) => setState(() => nowPosition = index),
           itemBuilder: (BuildContext context, int index) {
             if (index == widget.illustsList.length &&
                 widget.lightingStoreTag != null) {
@@ -89,12 +94,20 @@ class _PictureListPageState extends ConsumerState<PictureListPage> {
               );
             }
             final f = widget.illustsList[index];
-            String? tag = nowPosition == index ? widget.heroString : null;
+            // The source card is a cover of exactly one work, not of whichever
+            // page happens to be selected when the route rebuilds or pops.
+            final tag =
+                index == _entryIndex &&
+                    index == nowPosition &&
+                    f.id == widget.illusts.id
+                ? widget.heroString
+                : null;
             return MediaQuery(
               data: MediaQuery.of(context).copyWith(
                 gestureSettings: DeviceGestureSettings(touchSlop: kTouchSlop),
               ),
               child: IllustLightingPage(
+                key: ValueKey(f.id),
                 id: f.id,
                 heroString: tag,
                 illusts: f,
@@ -104,7 +117,9 @@ class _PictureListPageState extends ConsumerState<PictureListPage> {
               ),
             );
           },
-          itemCount: widget.illustsList.length + 1,
+          itemCount:
+              widget.illustsList.length +
+              (widget.lightingStoreTag == null ? 0 : 1),
         ),
       ),
     );
@@ -116,23 +131,22 @@ class _PictureListPageState extends ConsumerState<PictureListPage> {
     final pixelsPerSecond = details.velocity.pixelsPerSecond;
     if (pixelsPerSecond.dy.abs() > pixelsPerSecond.dx.abs()) return;
     if (pixelsPerSecond.dx.abs() > screenWidth) {
-      int result = nowPosition;
-      if (pixelsPerSecond.dx < 0)
-        result++;
-      else
-        result--;
-      _pageController.animateToPage(
-        result,
-        duration: Duration(milliseconds: 200),
-        curve: Curves.easeInOut,
+      final last =
+          widget.illustsList.length - (widget.lightingStoreTag == null ? 1 : 0);
+      final target = (nowPosition + (pixelsPerSecond.dx < 0 ? 1 : -1)).clamp(
+        0,
+        last,
       );
-      if (result >= widget.illustsList.length) {
-        result = widget.illustsList.length - 1;
+      if (target == nowPosition) return;
+      if (MediaQuery.disableAnimationsOf(context)) {
+        _pageController.jumpToPage(target);
+      } else {
+        _pageController.animateToPage(
+          target,
+          duration: const Duration(milliseconds: 320),
+          curve: Curves.easeInOutCubic,
+        );
       }
-      if (result < 0) result = 0;
-      setState(() {
-        nowPosition = result;
-      });
     }
   }
 }
@@ -180,27 +194,13 @@ class _PictureListNextPageState extends ConsumerState<PictureListNextPage> {
     if (_lightingStore.nextUrl == null) {
       return Scaffold(
         appBar: AppBar(),
-        body: Center(child: Text("No More")),
+        body: ContentFeedback(message: I18n.of(context).no_more_data),
       );
     }
     if (loadResult == false) {
       return Scaffold(
         appBar: AppBar(),
-        body: Container(
-          child: Center(
-            child: Column(
-              children: [
-                Text("Load Failed"),
-                TextButton(
-                  onPressed: () {
-                    _maybeFetch(false);
-                  },
-                  child: Text("Retry"),
-                ),
-              ],
-            ),
-          ),
-        ),
+        body: ContentFeedback(onRetry: () => _maybeFetch(false)),
       );
     }
     return Scaffold(body: Center(child: CircularProgressIndicator()));

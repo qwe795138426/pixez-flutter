@@ -53,9 +53,7 @@ abstract class UserSettingState with _$UserSettingState {
     @Default(false) bool crossAdapt,
     @Default(100) int hCrossAdapterWidth,
     @Default(false) bool hCrossAdapt,
-    @Default(
-      "title:{title}\npainter:{user_name}\nillust id:{illust_id}",
-    )
+    @Default("title:{title}\npainter:{user_name}\nillust id:{illust_id}")
     String copyInfoText,
     @Default(true) bool animContainer,
     @Default(false) bool isClearOldFormatFile,
@@ -431,7 +429,7 @@ class UserSetting extends _$UserSetting {
     );
     await Hoster.initMap();
     state = state.copyWith(themeInitState: 1);
-    appContainer.read(fetcherProvider).start(source);
+    appContainer.read(fetcherProvider).start();
   }
 
   Future<void> _applyNetworkClients({
@@ -466,7 +464,8 @@ class UserSetting extends _$UserSetting {
         ? lookupUrl
         : null;
     final proxy = prefs.getString(PROXY_URL_KEY)?.trim();
-    final proxyUrl = proxy != null && PixezNetworkSettings.isValidProxyUrl(proxy)
+    final proxyUrl =
+        proxy != null && PixezNetworkSettings.isValidProxyUrl(proxy)
         ? proxy
         : null;
     state = state.copyWith(
@@ -567,13 +566,11 @@ class UserSetting extends _$UserSetting {
       saveMode: saveMode,
       saveEffect: prefs.getInt(SAVE_EFFECT_KEY) ?? 0,
       saveEffectEnable: prefs.getBool(SAVE_EFFECT_ENABLE_KEY) ?? false,
-      copyInfoText:
-          prefs.getString(COPY_INFO_TEXT_KEY) ?? state.copyInfoText,
+      copyInfoText: prefs.getString(COPY_INFO_TEXT_KEY) ?? state.copyInfoText,
       fileNameEval: prefs.getInt("file_name_eval") ?? 0,
       nameEval: prefs.getString(NAME_EVAL_KEY),
       defaultPrivateLike: prefs.getBool(DEFAULT_PRIVATE_LIKE_KEY) ?? false,
-      longPressSaveConfirm:
-          prefs.getBool(LONG_PRESS_SAVE_CONFIRM_KEY) ?? false,
+      longPressSaveConfirm: prefs.getBool(LONG_PRESS_SAVE_CONFIRM_KEY) ?? false,
       imagePickerType: prefs.getInt(IMAGE_PICKER_TYPE_KEY) ?? 0,
       swipeChangeArtwork: prefs.getBool(SWIPE_CHANGE_ARTWORK_KEY) ?? true,
       useSaunceNaoWebview: prefs.getBool(USE_SAUNCE_NAO_WEBVIEW) ?? false,
@@ -686,18 +683,13 @@ class UserSetting extends _$UserSetting {
       await prefs.setString(API_NETWORK_MODE_KEY, value.code);
       if (!value.allowsImageSource) {
         state = state.copyWith(networkMode: value, pictureSource: ImageHost);
-        appContainer
-            .read(splashStoreProvider.notifier)
-            .setHost(ImageHost);
+        appContainer.read(splashStoreProvider.notifier).setHost(ImageHost);
       } else {
         final source = prefs.getString(PICTURE_SOURCE_KEY) ?? ImageHost;
         state = state.copyWith(networkMode: value, pictureSource: source);
-        appContainer
-            .read(splashStoreProvider.notifier)
-            .setHost(source);
+        appContainer.read(splashStoreProvider.notifier).setHost(source);
       }
       await _applyNetworkClients();
-      appContainer.read(fetcherProvider).reloadNetwork();
     });
   }
 
@@ -747,7 +739,6 @@ class UserSetting extends _$UserSetting {
       }
       state = state.copyWith(proxyUrl: url);
       await _applyNetworkClients(force: true);
-      appContainer.read(fetcherProvider).reloadNetwork();
     });
   }
 

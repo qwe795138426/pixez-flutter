@@ -19,6 +19,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:pixez/lighting/lighting_page.dart';
+import 'package:pixez/component/gallery.dart';
 import 'package:pixez/lighting/lighting_store.dart';
 import 'package:pixez/network/api_client.dart';
 import 'package:pixez/store/top_store.dart';
@@ -35,7 +36,10 @@ class RankModePage extends ConsumerStatefulWidget {
   _RankModePageState createState() => _RankModePageState();
 }
 
-class _RankModePageState extends ConsumerState<RankModePage> {
+class _RankModePageState extends ConsumerState<RankModePage>
+    with AutomaticKeepAliveClientMixin {
+  @override
+  bool get wantKeepAlive => true;
   late ScrollController _scrollController;
   late StreamSubscription<String> subscription;
   late ApiForceSource source;
@@ -58,14 +62,17 @@ class _RankModePageState extends ConsumerState<RankModePage> {
     _scrollController = ScrollController();
     super.initState();
     subscription = ref.read(topStoreProvider).topStream.listen((event) {
-      if (event == (201 + widget.index!).toString()) {
-        _scrollController.position.jumpTo(0);
+      if (widget.index != null &&
+          event == (201 + widget.index!).toString() &&
+          TickerMode.valuesOf(context).enabled) {
+        Gallery.scrollToStart(context, _scrollController);
       }
     });
   }
 
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     return LightingList(
       scrollController: _scrollController,
       source: source,

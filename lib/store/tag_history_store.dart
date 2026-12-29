@@ -31,9 +31,8 @@ part 'tag_history_store.g.dart';
 
 @freezed
 abstract class TagHistoryState with _$TagHistoryState {
-  const factory TagHistoryState({
-    @Default([]) List<TagsPersist> tags,
-  }) = _TagHistoryState;
+  const factory TagHistoryState({@Default([]) List<TagsPersist> tags}) =
+      _TagHistoryState;
 }
 
 @Riverpod(keepAlive: true)
@@ -49,18 +48,15 @@ class TagHistoryStore extends _$TagHistoryStore {
   Future<void> fetch() async {
     await tagsPersistProvider.open();
     var result = await tagsPersistProvider.getAllAccount();
-    state = TagHistoryState(tags: result);
+    if (ref.mounted) state = TagHistoryState(tags: result);
   }
 
-  Future<void> insert(TagsPersist tagsPersist) async {
+  Future<void> insert(TagsPersist tagsPersist, {int? type}) async {
+    tagsPersist.name = tagsPersist.name.trim();
+    if (tagsPersist.name.isEmpty) return;
+    final category = type ?? Constants.type;
     await tagsPersistProvider.open();
-    for (int i = 0; i < state.tags.length; i++) {
-      if (state.tags[i].name == tagsPersist.name &&
-          state.tags[i].type == Constants.type) {
-        await tagsPersistProvider.delete(state.tags[i].id!);
-      }
-    }
-    tagsPersist.type = Constants.type;
+    tagsPersist.type = category;
     await tagsPersistProvider.insert(tagsPersist);
     await fetch();
   }
@@ -71,9 +67,26 @@ class TagHistoryStore extends _$TagHistoryStore {
     await fetch();
   }
 
-  Future<void> deleteAll() async {
+  Future<void> setPinned(TagsPersist tag, bool pinned) async {
+    if (tag.id == null) return;
     await tagsPersistProvider.open();
-    await tagsPersistProvider.deleteAll(type: Constants.type);
+    await tagsPersistProvider.setPinned(tag.id!, pinned);
+    await fetch();
+  }
+
+  Future<void> togglePinned(TagsPersist tag) => setPinned(tag, !tag.pinned);
+
+  Future<void> rename(TagsPersist tag, String name) async {
+    final trimmed = name.trim();
+    if (trimmed.isEmpty || tag.id == null) return;
+    await tagsPersistProvider.open();
+    await tagsPersistProvider.rename(tag, trimmed);
+    await fetch();
+  }
+
+  Future<void> deleteAll({int? type}) async {
+    await tagsPersistProvider.open();
+    await tagsPersistProvider.deleteAll(type: type ?? Constants.type);
     await fetch();
   }
 
@@ -89,8 +102,9 @@ class TagHistoryStore extends _$TagHistoryStore {
     if (data.tagHisotry == null) return;
     await fetch();
     final existing = state.tags.map(_tagKey).toSet();
-    data.tagHisotry!
-        .removeWhere((element) => existing.contains(_tagKey(element)));
+    data.tagHisotry!.removeWhere(
+      (element) => existing.contains(_tagKey(element)),
+    );
     if (data.tagHisotry!.isEmpty) return;
     for (final tag in data.tagHisotry!) {
       tag.id = null;
@@ -111,8 +125,10 @@ class TagHistoryStore extends _$TagHistoryStore {
     if (Platform.isIOS) {
       await Sharer.exportUint8List(context, uint8List, 'search_history.json');
     } else {
-      final uriStr =
-          await SAFPlugin.createFile("search_history.json", "application/json");
+      final uriStr = await SAFPlugin.createFile(
+        "search_history.json",
+        "application/json",
+      );
       if (uriStr == null) return;
       await SAFPlugin.writeUri(uriStr, uint8List);
     }

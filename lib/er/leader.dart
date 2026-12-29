@@ -19,6 +19,10 @@ import 'dart:io';
 import 'package:bot_toast/bot_toast.dart';
 import 'package:dio/dio.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+import 'package:pixez/component/gallery.dart';
+import 'package:pixez/er/prefer.dart';
+import 'package:pixez/page/Init/guide_page.dart';
 import 'package:pixez/constants.dart';
 import 'package:pixez/er/fluent_leader.dart';
 import 'package:pixez/er/lprinter.dart';
@@ -45,10 +49,26 @@ class Leader {
       FluentLeader.pushUntilHome(context);
       return;
     }
+    // Decide before mounting a shell. First-run guidance is the destination,
+    // not a second push over a newly mounted (and fetching) recommendations page.
+    final android = defaultTargetPlatform == TargetPlatform.android;
+    final guide = android && Prefer.getBool('guide_enable') == null;
     Navigator.of(context).pushAndRemoveUntil(
-      MaterialPageRoute(
-        builder: (context) =>
-            Platform.isAndroid ? AndroidHelloPage() : HelloPage(),
+      PageRouteBuilder<void>(
+        transitionDuration: Gallery.motion(context, Gallery.arrival),
+        reverseTransitionDuration: Duration.zero,
+        pageBuilder: (_, _, _) => guide
+            ? GuidePage()
+            : android
+            ? const AndroidHelloPage()
+            : HelloPage(),
+        transitionsBuilder: (context, animation, _, child) =>
+            MediaQuery.disableAnimationsOf(context)
+            ? child
+            : FadeTransition(
+                opacity: animation.drive(CurveTween(curve: Gallery.curve)),
+                child: GalleryGate(active: animation.value > .12, child: child),
+              ),
       ),
       (route) => false,
     );
@@ -144,9 +164,8 @@ class Leader {
           String code = link.queryParameters['code']!;
           LPrinter.d("here we go:" + code);
           Response response = await oAuthClient.code2Token(code);
-          AccountResponse accountResponse = Account.fromJson(
-            response.data,
-          ).response;
+          AccountResponse accountResponse = Account.fromJson(response.data)
+              .response;
           final user = accountResponse.user;
           AccountProvider accountProvider = new AccountProvider();
           await accountProvider.open();
@@ -356,9 +375,8 @@ class Leader {
         title: title,
       );
     }
-    return Navigator.of(
-      context,
-    ).push(MaterialPageRoute(builder: (context) => Scaffold(body: widget)));
+    return Navigator.of(context)
+        .push(MaterialPageRoute(builder: (context) => Scaffold(body: widget)));
   }
 
   static Future<dynamic> push(
@@ -377,8 +395,7 @@ class Leader {
         forceSkipWrap: forceSkipWrap,
       );
     }
-    return Navigator.of(
-      context,
-    ).push(MaterialPageRoute(builder: (context) => Scaffold(body: widget)));
+    return Navigator.of(context)
+        .push(MaterialPageRoute(builder: (context) => Scaffold(body: widget)));
   }
 }

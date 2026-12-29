@@ -29,6 +29,28 @@ class _StubAdapter implements HttpClientAdapter {
 }
 
 void main() {
+  test('only skip automatic translation for likely simplified Chinese', () {
+    expect(isSimplifiedNovel(['这是一个很长的故事。', '我看着窗外。']), isTrue);
+    expect(isSimplifiedNovel(['你好，今天的天气很好。']), isTrue);
+    expect(isSimplifiedNovel(['這是一個很長的故事。']), isFalse);
+    expect(isSimplifiedNovel(['今日は本を読みます。']), isFalse);
+    expect(isSimplifiedNovel(['中文介绍', 'This is the original story.']), isFalse);
+    expect(isSimplifiedNovel([]), isFalse);
+    expect(hasSimplifiedLabel('【简中】第一话'), isTrue);
+    expect(hasSimplifiedLabel('zh-Hans'), isTrue);
+    expect(hasSimplifiedLabel('繁體中文'), isFalse);
+  });
+  test(
+    'automatic skip needs distinctive simplified text, not common Han alone',
+    () {
+      expect(isSimplifiedNovel(['我和你在一起。']), isFalse);
+      expect(isSimplifiedNovel(['我的朋友也是他的朋友。']), isFalse);
+      expect(isSimplifiedNovel(['这这这这这这这']), isFalse);
+      expect(isSimplifiedNovel(['是的，这個人就是我。']), isFalse);
+      expect(isSimplifiedNovel(['这是他写给我的信。']), isTrue);
+      expect(isSimplifiedNovel(['他们在这里。', '今日は雨が降っています。']), isFalse);
+    },
+  );
   for (final provider in [
     NovelTranslator.deepLFree,
     NovelTranslator.deepLPro,

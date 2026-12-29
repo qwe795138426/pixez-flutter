@@ -42,40 +42,34 @@ class _NetworkPageState extends ConsumerState<NetworkPage> {
     return Scaffold(
       body: ListView(
         children: [
-          AppBar(
-            backgroundColor: Colors.transparent,
-            iconTheme: IconThemeData(
-              color: Theme.of(context).textTheme.bodyLarge!.color,
+          if (_automaticallyImplyLeading)
+            AppBar(title: Text(I18n.of(context).network))
+          else
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 24, 16, 8),
+              child: Semantics(
+                header: true,
+                child: Text(
+                  I18n.of(context).network,
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
+              ),
             ),
-            automaticallyImplyLeading: _automaticallyImplyLeading,
-            elevation: 0.0,
-          ),
           Padding(
-            padding: const EdgeInsets.all(8.0),
-            child: Text(
-              I18n.of(context).network,
-              style: Theme.of(context).textTheme.headlineSmall,
-              textAlign: TextAlign.center,
-            ),
-          ),
-          Padding(
-            padding: EdgeInsets.symmetric(horizontal: 16.0),
+            padding: const EdgeInsets.symmetric(horizontal: 16),
             child: Text(
               I18n.of(context).network_tip,
-              style: TextStyle(fontSize: 12.0, color: Colors.grey),
-              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.bodySmall,
             ),
           ),
-          const Padding(padding: EdgeInsets.symmetric(vertical: 5.0)),
-          Padding(
-            padding: const EdgeInsets.all(8.0),
-            child: _buildNetworkModeSetting(context, userSetting),
-          ),
+          const SizedBox(height: 12),
+          _buildNetworkModeSetting(context, userSetting),
           Visibility(
             visible: userSetting.networkMode.allowsImageSource,
             child: Padding(
               padding: const EdgeInsets.all(8.0),
-              child: Card(
+              child: Material(
+                type: MaterialType.transparency,
                 child: Column(
                   children: [
                     ListTile(
@@ -109,7 +103,7 @@ class _NetworkPageState extends ConsumerState<NetworkPage> {
                       selected: userSetting.pictureSource == ImageHost,
                       selectedTileColor: Theme.of(context)
                           .colorScheme
-                          .secondary,
+                          .secondaryContainer,
                       onTap: () async {
                         ref
                             .read(userSettingProvider.notifier)
@@ -131,7 +125,7 @@ class _NetworkPageState extends ConsumerState<NetworkPage> {
                       selected: userSetting.pictureSource == ImageCatHost,
                       selectedTileColor: Theme.of(context)
                           .colorScheme
-                          .secondary,
+                          .secondaryContainer,
                       onTap: () async {
                         ref
                             .read(userSettingProvider.notifier)
@@ -147,7 +141,7 @@ class _NetworkPageState extends ConsumerState<NetworkPage> {
                           userSetting.pictureSource != ImageCatHost,
                       selectedTileColor: Theme.of(context)
                           .colorScheme
-                          .secondary,
+                          .secondaryContainer,
                       title: Theme(
                         data: Theme.of(context).copyWith(
                           primaryColor: Theme.of(context).colorScheme.secondary,
@@ -175,10 +169,11 @@ class _NetworkPageState extends ConsumerState<NetworkPage> {
                                 await ref
                                     .read(userSettingProvider.notifier)
                                     .setPictureSource(host);
-                                FocusScope.of(context)
-                                    .requestFocus(FocusNode());
+                                if (context.mounted)
+                                  FocusScope.of(context).unfocus();
                               },
-                              icon: Icon(Icons.check, color: Colors.black),
+                              tooltip: I18n.of(context).save,
+                              icon: const Icon(Icons.check_rounded),
                             ),
                             labelText: I18n.of(context).custom_host,
                           ),
@@ -199,7 +194,8 @@ class _NetworkPageState extends ConsumerState<NetworkPage> {
     BuildContext context,
     UserSettingState userSetting,
   ) {
-    return Card(
+    return Material(
+      type: MaterialType.transparency,
       child: Column(
         children: [
           ListTile(

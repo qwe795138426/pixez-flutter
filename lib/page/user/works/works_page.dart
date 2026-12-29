@@ -20,6 +20,7 @@ import 'package:easy_refresh/easy_refresh.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:pixez/component/content_feedback.dart';
 import 'package:pixez/component/illust_card.dart';
 import 'package:pixez/component/pixez_default_header.dart';
 import 'package:pixez/component/sort_group.dart';
@@ -69,12 +70,14 @@ class _WorksPageState extends ConsumerState<WorksPage> {
     super.initState();
     final notifier = ref.read(lightingStoreProvider(widget.storeTag).notifier);
     notifier.easyRefreshController = _easyRefreshController;
-    Future.microtask(() => notifier.bind(
-      ApiForceSource(
-        futureGet: (bool e) =>
-            apiClient.getUserIllusts(widget.id, widget.workType),
+    Future.microtask(
+      () => notifier.bind(
+        ApiForceSource(
+          futureGet: (bool e) =>
+              apiClient.getUserIllusts(widget.id, widget.workType),
+        ),
       ),
-    ));
+    );
     _workType = widget.workType;
   }
 
@@ -89,47 +92,7 @@ class _WorksPageState extends ConsumerState<WorksPage> {
     final lightingState = ref.watch(lightingStoreProvider(widget.storeTag));
     // Re-run the mute filters below when the mute lists change.
     ref.watch(muteStoreProvider);
-    return _buildContent(lightingState, context);
-  }
-
-  Widget _buildContent(LightingState lightingState, BuildContext context) {
-    return lightingState.errorMessage != null && lightingState.iStores.isEmpty
-        ? _buildErrorContent(lightingState, context)
-        : _buildWorks(lightingState, context);
-  }
-
-  Widget _buildErrorContent(LightingState lightingState, BuildContext context) {
-    return Container(
-      child: Column(
-        mainAxisSize: MainAxisSize.max,
-        mainAxisAlignment: MainAxisAlignment.center,
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: <Widget>[
-          Container(height: 50),
-          Padding(
-            padding: const EdgeInsets.all(8.0),
-            child: Text(
-              ':(',
-              style: Theme.of(context).textTheme.headlineMedium,
-            ),
-          ),
-          TextButton(
-            onPressed: () {
-              _storeNotifier.fetch(force: true);
-            },
-            child: Text(I18n.of(context).retry),
-          ),
-          Padding(
-            padding: const EdgeInsets.all(16.0),
-            child: Text(
-              (lightingState.errorMessage?.contains("400") == true
-                  ? '${I18n.of(context).error_400_hint}\n ${lightingState.errorMessage}'
-                  : '${lightingState.errorMessage}'),
-            ),
-          ),
-        ],
-      ),
-    );
+    return _buildWorks(lightingState, context);
   }
 
   Widget _buildWorks(LightingState lightingState, BuildContext context) {
@@ -179,6 +142,17 @@ class _WorksPageState extends ConsumerState<WorksPage> {
                         height: 200,
                         child: Center(child: CircularProgressIndicator()),
                       ),
+                    ),
+                  if (lightingState.errorMessage != null)
+                    SliverToBoxAdapter(
+                      child: ContentFeedback(
+                        onRetry: () => _storeNotifier.fetch(force: true),
+                      ),
+                    )
+                  else if (!lightingState.refreshing &&
+                      lightingState.iStores.isEmpty)
+                    const SliverToBoxAdapter(
+                      child: ContentFeedback(message: '暂无可显示的作品'),
                     ),
                   SliverWaterfallFlow(
                     gridDelegate: _buildGridDelegate(),
@@ -373,7 +347,6 @@ class SliverChipDelegate extends SliverPersistentHeaderDelegate {
   }
 
   @override
-  bool shouldRebuild(SliverChipDelegate oldDelegate) {
-    return false;
-  }
+  bool shouldRebuild(SliverChipDelegate oldDelegate) =>
+      height != oldDelegate.height || child != oldDelegate.child;
 }

@@ -17,7 +17,8 @@
 import 'package:dio/dio.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:pixez/component/pixiv_image.dart';
+import 'package:pixez/component/gallery.dart';
+import 'package:pixez/page/search/search_bar.dart' show SearchTrendTile;
 import 'package:pixez/er/leader.dart';
 import 'package:pixez/er/lprinter.dart';
 import 'package:pixez/i18n.dart';
@@ -29,6 +30,7 @@ import 'package:pixez/page/novel/series/novel_series_page.dart';
 import 'package:pixez/page/novel/user/novel_users_page.dart';
 import 'package:pixez/page/novel/viewer/novel_viewer.dart';
 import 'package:pixez/page/picture/illust_lighting_page.dart';
+import 'package:pixez/page/search/search_scope.dart';
 import 'package:pixez/store/tag_history_store.dart';
 
 class NovelSearchPage extends ConsumerStatefulWidget {
@@ -43,6 +45,9 @@ class NovelSearchPage extends ConsumerStatefulWidget {
 class _NovelSearchPageState extends ConsumerState<NovelSearchPage> {
   late TextEditingController _textEditingController;
   List<TrendTags> _tags = [];
+  final _historyFilter = TextEditingController();
+  bool _filterVisible = false;
+  bool _submitting = false;
 
   @override
   void initState() {
@@ -60,6 +65,7 @@ class _NovelSearchPageState extends ConsumerState<NovelSearchPage> {
     try {
       Response response = await apiClient.getNovelTrendTags();
       TrendingTag trendingTag = TrendingTag.fromJson(response.data);
+      if (!mounted) return;
       setState(() {
         _tags = trendingTag.trend_tags;
       });
@@ -71,23 +77,48 @@ class _NovelSearchPageState extends ConsumerState<NovelSearchPage> {
   @override
   void dispose() {
     _textEditingController.dispose();
+    _historyFilter.dispose();
     super.dispose();
   }
 
   int? _id;
 
+  void _submit() async {
+    final word = _textEditingController.text.trim();
+    if (word.isEmpty || _submitting) return;
+    _submitting = true;
+    FocusManager.instance.primaryFocus?.unfocus();
+    await Navigator.of(context)
+        .push(MaterialPageRoute(builder: (_) => NovelResultPage(word: word)));
+    if (mounted) _submitting = false;
+  }
+
   @override
   Widget build(BuildContext context) {
     final tagHistory = ref.watch(tagHistoryStoreProvider);
+    final query = _historyFilter.text.trim().toLowerCase();
+    final history = tagHistory.tags
+        .where(
+          (tag) =>
+              tag.type == SearchScope.novel.index &&
+              (tag.name.toLowerCase().contains(query) ||
+                  tag.translatedName.toLowerCase().contains(query)),
+        )
+        .toList();
     return Container(
       child: CustomScrollView(
         slivers: [
           SliverAppBar(
+            pinned: true,
             title: TextField(
               cursorColor: Theme.of(context).iconTheme.color,
               style: Theme.of(context).textTheme.titleMedium!
                   .copyWith(color: Theme.of(context).iconTheme.color),
               controller: _textEditingController,
+              decoration: InputDecoration(
+                hintText: I18n.of(context).search_word_hint,
+                border: InputBorder.none,
+              ),
               onChanged: (v) {
                 final i = int.tryParse(v);
                 if (i == null) {
@@ -100,23 +131,14 @@ class _NovelSearchPageState extends ConsumerState<NovelSearchPage> {
                   });
                 }
               },
-              onSubmitted: (v) {
-                if (v.trim().isEmpty) return;
-                String value = v.trim();
-                Leader.push(context, NovelResultPage(word: value));
-              },
+              textInputAction: TextInputAction.search,
+              onSubmitted: (_) => _submit(),
             ),
             actions: [
               IconButton(
+                tooltip: I18n.of(context).search,
                 icon: Icon(Icons.search),
-                onPressed: () {
-                  if (_textEditingController.text.isNotEmpty) {
-                    Leader.push(
-                      context,
-                      NovelResultPage(word: _textEditingController.text),
-                    );
-                  }
-                },
+                onPressed: _submit,
               ),
             ],
           ),
@@ -191,89 +213,121 @@ class _NovelSearchPageState extends ConsumerState<NovelSearchPage> {
               ]),
             ),
           SliverToBoxAdapter(
+            child: GallerySection(
+              title: I18n.of(context).history,
+              trailing: IconButton(
+                key: const Key('novel-history-filter-toggle'),
+                tooltip: _historyText(
+                  context,
+                  zh: '筛选历史',
+                  en: 'Filter history',
+                ),
+                icon: Icon(
+                  _filterVisible ? Icons.filter_list_off : Icons.filter_list,
+                ),
+                onPressed: () => setState(() {
+                  _filterVisible = !_filterVisible;
+                  if (!_filterVisible) _historyFilter.clear();
+                }),
+              ),
+            ),
+          ),
+          if (_filterVisible)
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                child: TextField(
+                  key: const Key('novel-history-filter-field'),
+                  controller: _historyFilter,
+                  autofocus: true,
+                  decoration: InputDecoration(
+                    prefixIcon: const Icon(Icons.search),
+                    hintText: _historyText(
+                      context,
+                      zh: '筛选搜索历史',
+                      en: 'Filter search history',
+                    ),
+                  ),
+                  onChanged: (_) => setState(() {}),
+                ),
+              ),
+            ),
+          SliverToBoxAdapter(
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16.0),
               child: Wrap(
                 children: [
-                  for (var f in tagHistory.tags.where(
-                    (element) => element.type == 1,
-                  ))
-                    buildActionChip(f, context),
-                ],
-                runSpacing: 0.0,
-                spacing: 3.0,
-              ),
-            ),
-          ),
-          SliverToBoxAdapter(
-            child: Builder(
-              builder: (context) {
-                if (tagHistory.tags
-                    .where((element) => element.type == 1)
-                    .isNotEmpty)
-                  return InkWell(
-                    onTap: () {
-                      ref.read(tagHistoryStoreProvider.notifier).deleteAll();
-                    },
-                    child: Center(
-                      child: Padding(
-                        padding: const EdgeInsets.all(8.0),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          crossAxisAlignment: CrossAxisAlignment.center,
-                          children: [
-                            Icon(
-                              Icons.delete_outline,
-                              size: 18.0,
-                              color: Theme.of(context)
-                                  .textTheme
-                                  .bodySmall!
-                                  .color,
-                            ),
-                            Text(
-                              I18n.of(context).clear_search_tag_history,
-                              style: Theme.of(context).textTheme.bodyMedium!
-                                  .copyWith(
-                                    color: Theme.of(context)
-                                        .textTheme
-                                        .bodySmall!
-                                        .color,
-                                  ),
-                            ),
-                          ],
-                        ),
+                  if (query.isNotEmpty && history.isEmpty)
+                    Text(
+                      _historyText(
+                        context,
+                        zh: '没有匹配的历史记录',
+                        en: 'No matching history',
                       ),
                     ),
-                  );
-                return Container();
-              },
+                  for (var f in history) buildActionChip(f, context),
+                ],
+                runSpacing: 0.0,
+                spacing: 8.0,
+              ),
             ),
           ),
-          SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(
-                horizontal: 16.0,
-                vertical: 4,
-              ),
-              child: Text(
-                I18n.of(context).recommand_tag,
-                style: TextStyle(
-                  fontSize: 16.0,
-                  color: Theme.of(context).textTheme.titleLarge!.color,
+          if (tagHistory.tags.any((tag) => tag.type == SearchScope.novel.index))
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: TextButton.icon(
+                  icon: const Icon(Icons.delete_outline, size: 20),
+                  label: Text(
+                    I18n.of(context).clear_search_tag_history,
+                    textAlign: TextAlign.center,
+                  ),
+                  onPressed: () async {
+                    final confirm = await showDialog<bool>(
+                      context: context,
+                      builder: (dialog) => AlertDialog(
+                        title: Text(I18n.of(dialog).clean_history),
+                        content: Text(SearchScope.novel.label(dialog)),
+                        actions: [
+                          TextButton(
+                            onPressed: () => Navigator.pop(dialog),
+                            child: Text(I18n.of(dialog).cancel),
+                          ),
+                          TextButton(
+                            onPressed: () => Navigator.pop(dialog, true),
+                            child: Text(I18n.of(dialog).ok),
+                          ),
+                        ],
+                      ),
+                    );
+                    if (confirm == true && mounted) {
+                      await ref
+                          .read(tagHistoryStoreProvider.notifier)
+                          .deleteAll(type: SearchScope.novel.index);
+                    }
+                  },
                 ),
               ),
             ),
+          SliverToBoxAdapter(
+            child: GallerySection(title: I18n.of(context).recommand_tag),
           ),
           if (_tags.isNotEmpty)
             SliverPadding(
-              padding: EdgeInsets.all(2.0),
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
               sliver: SliverGrid(
                 delegate: SliverChildBuilderDelegate((context, index) {
                   final tag = _tags[index];
                   return _buildTagItem(context, tag);
                 }, childCount: _tags.length),
                 gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                  crossAxisCount: 3,
+                  crossAxisCount: MediaQuery.sizeOf(context).width < 520
+                      ? 2
+                      : 3,
+                  mainAxisSpacing: 16,
+                  crossAxisSpacing: 12,
+                  mainAxisExtent:
+                      160 + MediaQuery.textScalerOf(context).scale(40),
                 ),
               ),
             ),
@@ -282,78 +336,18 @@ class _NovelSearchPageState extends ConsumerState<NovelSearchPage> {
     );
   }
 
-  Widget _buildTagItem(BuildContext context, TrendTags tag) {
-    return Padding(
-      padding: const EdgeInsets.all(1.0),
-      child: GestureDetector(
-        onLongPress: () {
-          Leader.push(context, IllustLightingPage(id: tag.illust.id));
-        },
-        child: InkWell(
-          onTap: () {
-            Leader.push(context, NovelResultPage(word: (tag.tag)));
-          },
-          child: Stack(
-            children: [
-              PixivImage(tag.illust.imageUrls.squareMedium),
-              Container(color: Colors.black.withValues(alpha: 0.3)),
-              Align(
-                alignment: Alignment.bottomCenter,
-                child: Padding(
-                  padding: const EdgeInsets.all(4.0),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        "#${tag.tag}",
-                        style: TextStyle(color: Colors.white, fontSize: 14),
-                        textAlign: TextAlign.center,
-                      ),
-                      if (tag.translatedName != null &&
-                          tag.translatedName!.isNotEmpty)
-                        Text(
-                          "${tag.translatedName}",
-                          style: TextStyle(color: Colors.white, fontSize: 12),
-                          textAlign: TextAlign.center,
-                        ),
-                    ],
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
+  Widget _buildTagItem(BuildContext context, TrendTags tag) => SearchTrendTile(
+    url: tag.illust.imageUrls.squareMedium,
+    label: tag.tag,
+    translation: tag.translatedName,
+    onLongPress: () =>
+        Leader.push(context, IllustLightingPage(id: tag.illust.id)),
+    onTap: () => Leader.push(context, NovelResultPage(word: tag.tag)),
+  );
 
   Widget buildActionChip(TagsPersist f, BuildContext context) {
     return InkWell(
-      onLongPress: () {
-        showDialog(
-          context: context,
-          builder: (context) {
-            return AlertDialog(
-              title: Text('${I18n.of(context).delete}?'),
-              actions: [
-                TextButton(
-                  onPressed: () {
-                    ref.read(tagHistoryStoreProvider.notifier).delete(f.id!);
-                    Navigator.of(context).pop();
-                  },
-                  child: Text(I18n.of(context).ok),
-                ),
-                TextButton(
-                  onPressed: () {
-                    Navigator.of(context).pop();
-                  },
-                  child: Text(I18n.of(context).cancel),
-                ),
-              ],
-            );
-          },
-        );
-      },
+      onLongPress: () => _showHistoryActions(f),
       onTap: () {
         Navigator.of(context, rootNavigator: true).push(
           MaterialPageRoute(
@@ -364,8 +358,153 @@ class _NovelSearchPageState extends ConsumerState<NovelSearchPage> {
       },
       child: Chip(
         padding: EdgeInsets.all(0.0),
-        label: Text(f.name, style: TextStyle(fontSize: 12.0)),
+        avatar: f.pinned ? const Icon(Icons.push_pin, size: 16) : null,
+        label: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxWidth: MediaQuery.sizeOf(context).width - 100,
+          ),
+          child: Text(
+            f.name,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: Theme.of(context).textTheme.bodyMedium,
+          ),
+        ),
       ),
     );
   }
+
+  Future<void> _showHistoryActions(TagsPersist tag) async {
+    if (!mounted) return;
+    final action = await showDialog<_HistoryAction>(
+      context: context,
+      builder: (context) {
+        final t = I18n.of(context);
+        return AlertDialog(
+          title: Text(tag.name, maxLines: 2, overflow: TextOverflow.ellipsis),
+          contentPadding: const EdgeInsets.symmetric(vertical: 8.0),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                leading: Icon(
+                  tag.pinned ? Icons.push_pin_outlined : Icons.push_pin,
+                ),
+                title: Text(
+                  tag.pinned
+                      ? _historyText(context, zh: '取消置顶', en: 'Unpin')
+                      : _historyText(context, zh: '置顶', en: 'Pin'),
+                ),
+                onTap: () =>
+                    Navigator.of(context).pop(_HistoryAction.togglePin),
+              ),
+              ListTile(
+                leading: const Icon(Icons.edit_outlined),
+                title: Text(_historyText(context, zh: '编辑', en: 'Edit')),
+                onTap: () => Navigator.of(context).pop(_HistoryAction.edit),
+              ),
+              ListTile(
+                leading: const Icon(Icons.delete_outline),
+                title: Text(t.delete),
+                onTap: () => Navigator.of(context).pop(_HistoryAction.delete),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: Text(t.cancel),
+            ),
+          ],
+        );
+      },
+    );
+    if (!mounted || action == null) return;
+    switch (action) {
+      case _HistoryAction.togglePin:
+        await ref
+            .read(tagHistoryStoreProvider.notifier)
+            .setPinned(tag, !tag.pinned);
+      case _HistoryAction.edit:
+        await _editHistory(tag);
+      case _HistoryAction.delete:
+        await _confirmDeleteHistory(tag);
+    }
+  }
+
+  Future<void> _editHistory(TagsPersist tag) async {
+    if (!mounted) return;
+    var value = tag.name;
+    final result = await showDialog<String>(
+      context: context,
+      builder: (context) {
+        final t = I18n.of(context);
+        return AlertDialog(
+          title: Text(_historyText(context, zh: '编辑搜索词', en: 'Edit search')),
+          content: TextFormField(
+            key: const Key('history-edit-field'),
+            initialValue: tag.name,
+            autofocus: true,
+            textInputAction: TextInputAction.done,
+            decoration: InputDecoration(
+              hintText: _historyText(
+                context,
+                zh: '输入新的搜索词',
+                en: 'Enter a new search query',
+              ),
+            ),
+            onChanged: (text) => value = text,
+            onFieldSubmitted: (text) => Navigator.of(context).pop(text),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: Text(t.cancel),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(value),
+              child: Text(t.save),
+            ),
+          ],
+        );
+      },
+    );
+    if (!mounted || result == null) return;
+    await ref.read(tagHistoryStoreProvider.notifier).rename(tag, result);
+  }
+
+  Future<void> _confirmDeleteHistory(TagsPersist tag) async {
+    if (!mounted) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) {
+        return AlertDialog(
+          title: Text('${I18n.of(context).delete}?'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(true),
+              child: Text(I18n.of(context).ok),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: Text(I18n.of(context).cancel),
+            ),
+          ],
+        );
+      },
+    );
+    if (confirmed == true && tag.id != null && mounted) {
+      await ref.read(tagHistoryStoreProvider.notifier).delete(tag.id!);
+    }
+  }
+}
+
+enum _HistoryAction { togglePin, edit, delete }
+
+String _historyText(
+  BuildContext context, {
+  required String zh,
+  required String en,
+}) {
+  return Localizations.localeOf(context).languageCode == 'zh' ? zh : en;
 }
