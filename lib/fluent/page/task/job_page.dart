@@ -18,6 +18,7 @@ import 'dart:async';
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:pixez/fluent/component/pixez_button.dart';
+import 'package:pixez/component/pixiv_image.dart' show PixivImageScope;
 import 'package:pixez/fluent/component/pixiv_image.dart';
 import 'package:pixez/fluent/component/sort_group.dart';
 import 'package:pixez/er/fetcher.dart';
@@ -338,7 +339,7 @@ class _JobPageState extends ConsumerState<JobPage>
   }
 
   Widget _buildItem(TaskPersist taskPersist, int index) {
-    JobEntity? jobEntity = fetcher.jobMaps[taskPersist.url];
+    JobEntity? jobEntity = fetcher.jobMaps[taskPersist.id];
     if (currentIndex != 0) {
       if ((jobEntity?.status ?? taskPersist.status) != currentIndex)
         return Visibility(child: Container(height: 0), visible: false);
@@ -499,9 +500,9 @@ class _JobPageState extends ConsumerState<JobPage>
   }
 
   Future _deleteJob(TaskPersist persist) async {
+    fetcher.cancelRow(persist.id!);
     await taskPersistProvider.remove(persist.id!);
-    fetcher.jobMaps.remove(persist.url);
-    fetcher.queue.removeWhere((element) => element.url == persist.url);
+    if (!mounted) return;
     setState(() {
       _list.removeWhere((element) => element.id == persist.id);
     });
@@ -509,10 +510,17 @@ class _JobPageState extends ConsumerState<JobPage>
 
   Future _retryJob(TaskPersist persist) async {
     if (persist.status == 2) return;
+    final scope = PixivImageScope.current();
+    final downloads = fetcher;
+    final tasks = taskPersistProvider;
     await _deleteJob(persist);
-    final taskPersist = persist;
-    await taskPersistProvider.insert(taskPersist);
-    await fetcher.save(persist.url, taskPersist.toIllusts(), persist.fileName);
-    _refresh();
+    final row = await tasks.insert(persist);
+    await downloads.save(
+      scope.request(row.url),
+      row.toIllusts(),
+      row.fileName,
+      rowId: row.id!,
+    );
+    if (mounted) _refresh();
   }
 }

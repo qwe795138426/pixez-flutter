@@ -48,7 +48,9 @@ class TaskBean {
   final Illusts illusts;
   final String fileName;
 
-  TaskBean(this.image, this.illusts, this.fileName);
+  final int rowId;
+  bool cancelled = false;
+  TaskBean(this.image, this.illusts, this.fileName, this.rowId);
   String get url => image.url;
   _Transport get transport =>
       (image.scope.source, image.scope.mode, image.scope.proxyUrl);
@@ -60,21 +62,34 @@ class Fetcher {
   final _active = <String, TaskBean>{};
   List<TaskPersist> get runningTasks => [
     for (final task in _active.values)
-      TaskPersist(
-        userName: task.illusts.user.name,
-        title: task.illusts.title,
-        url: task.url,
-        userId: task.illusts.user.id,
-        illustId: task.illusts.id,
-        fileName: task.fileName,
-        status: 1,
-      ),
+      if (!task.cancelled)
+        TaskPersist(
+          id: task.rowId,
+          userName: task.illusts.user.name,
+          title: task.illusts.title,
+          url: task.url,
+          userId: task.illusts.user.id,
+          illustId: task.illusts.id,
+          fileName: task.fileName,
+          status: 1,
+        ),
   ];
   final _messages = ReceivePort();
   SendPort? _worker;
   Isolate? _isolate;
   TaskPersistProvider taskPersistProvider = TaskPersistProvider();
-  final jobMaps = LruMap<String, JobEntity>();
+  final jobMaps = LruMap<int, JobEntity>();
+
+  void cancelRow(int id) {
+    jobMaps.remove(id);
+    queue.removeWhere((task) {
+      if (task.rowId != id) return false;
+      task.cancelled = true;
+      return true;
+    });
+    // An active transport drains normally; cancellation must not tear down
+    // the image stream still serving the reader or a different account.
+  }
 
   Future<void>? _startup;
   Future<void> start() => _startup ??= _start();
@@ -87,12 +102,13 @@ class Fetcher {
           _worker = port;
           nextJob();
         case _Progress progress:
-          jobMaps[progress.url] = JobEntity()
-            ..status = 1
-            ..min = progress.min
-            ..max = progress.total;
+          final task = _active[progress.url];
+          if (task != null) _progress(task, progress.min, progress.total);
         case _Result result:
-          _finish(result);
+          final task = _active.values.firstWhere(
+            (t) => t.image.key == result.key,
+          );
+          _finish(task, result.bytes?.materialize().asUint8List());
       }
     });
     _isolate = await Isolate.spawn(_entryPoint, (
@@ -101,15 +117,28 @@ class Fetcher {
     ), debugName: 'imageDownloader');
   }
 
+  // The legacy history has no account field. Prefer the live, scoped row;
+  // never offer to delete another active account's task as a duplicate.
+  Future<TaskPersist?> existingTask(PixivImageRequest image) async {
+    final stored = await taskPersistProvider.getAccount(image.url);
+    var otherLiveRow = false;
+    for (final task in queue) {
+      if (task.image.key == image.key) {
+        return taskPersistProvider.getTask(task.rowId);
+      }
+      if (task.rowId == stored?.id) otherLiveRow = true;
+    }
+    return otherLiveRow ? null : stored;
+  }
+
   Future<void> save(
-    String url,
+    PixivImageRequest image,
     Illusts illusts,
     String fileName, {
-    PixivImageScope? scope,
+    required int rowId,
   }) async {
-    final image = (scope ?? PixivImageScope.current()).request(url);
     if (queue.any((task) => task.image.key == image.key)) return;
-    queue.add(TaskBean(image, illusts, fileName));
+    queue.add(TaskBean(image, illusts, fileName, rowId));
     nextJob();
   }
 
@@ -126,32 +155,62 @@ class Fetcher {
           _active.values.first.transport != task.transport)
         break;
       _active[task.url] = task;
-      worker.send(task.image);
+      final cache = pixivCacheManager;
+      final joined = cache is SharedImageReads
+          ? cache.joinOriginal(
+              task.image.key,
+              task.image.resolvedUrl,
+              (min, total) => _progress(task, min, total),
+            )
+          : null;
+      if (joined == null) {
+        worker.send(task.image);
+      } else {
+        _finishJoined(task, joined);
+      }
     }
   }
 
-  Future<void> _finish(_Result result) async {
-    final task = _active.values.firstWhere((t) => t.image.key == result.key);
+  void _progress(TaskBean task, int min, int total) {
+    final id = task.rowId;
+    if (task.cancelled) return;
+    jobMaps[id] = JobEntity()
+      ..status = 1
+      ..min = min
+      ..max = total;
+  }
+
+  Future<void> _finishJoined(TaskBean task, Future<Uint8List> joined) async {
+    Uint8List? bytes;
+    try {
+      bytes = await joined;
+    } catch (_) {
+      // The shared reader already has the normal bounded transport retry.
+      // Mark failure for manual retry rather than start another download.
+    }
+    await _finish(task, bytes);
+  }
+
+  Future<void> _finish(TaskBean task, Uint8List? bytes) async {
     final url = task.url;
     try {
-      final persisted = await taskPersistProvider.getAccount(url);
-      if (persisted == null) return;
-      final bytes = result.bytes;
+      if (task.cancelled) return;
+      final id = task.rowId;
+      final persisted = await taskPersistProvider.getTask(id);
+      // A cancelled task and its replacement can have exactly the same URL.
+      if (task.cancelled || persisted == null || persisted.url != url) return;
       var saved = false;
       if (bytes != null) {
         try {
           await appContainer
               .read(saveStoreProvider)
-              .saveToGallery(
-                bytes.materialize().asUint8List(),
-                task.illusts,
-                task.fileName,
-              );
+              .saveToGallery(bytes, task.illusts, task.fileName);
           saved = true;
         } catch (_) {
           // Keep the cached file available for a gallery retry.
         }
       }
+      if (task.cancelled) return;
       if (saved) {
         final owner = context;
         if (owner != null && owner.mounted) {
@@ -161,7 +220,7 @@ class Fetcher {
         HapticUtil.error();
       }
       final status = saved ? 2 : 3;
-      jobMaps[url] = JobEntity()
+      jobMaps[id] = JobEntity()
         ..status = status
         ..min = 1
         ..max = 1;
@@ -174,6 +233,11 @@ class Fetcher {
   }
 
   void stop() {
+    for (final task in queue) {
+      task.cancelled = true;
+    }
+    queue.clear();
+    _worker = null;
     _isolate?.kill(priority: Isolate.immediate);
     _messages.close();
   }
@@ -185,24 +249,15 @@ Future<Uint8List> downloadOriginal(
   PixivImageRequest image,
   CacheManager cache,
   void Function(int, int) onProgress,
-) async {
-  FileInfo? latest;
-  await for (final result in cache.getFileStream(
+) => originalBytes(
+  cache.getFileStream(
     image.resolvedUrl,
     key: image.key,
     headers: Hoster.header(url: image.url),
     withProgress: true,
-  )) {
-    if (result is DownloadProgress) {
-      onProgress(result.downloaded, result.totalSize ?? 1);
-    } else if (result is FileInfo) {
-      latest = result;
-    }
-  }
-  // A stale entry followed by a refresh must produce only one gallery save.
-  if (latest == null) throw StateError('Missing original image');
-  return latest.file.readAsBytes();
-}
+  ),
+  onProgress,
+);
 
 Future<void> _entryPoint((SendPort, RootIsolateToken) message) async {
   final (parent, token) = message;

@@ -63,9 +63,23 @@ class _Files implements FileSystem {
 
 class _Tasks extends Fake implements TaskPersistProvider {
   @override
-  Future<TaskPersist?> getAccount(String id) async => null;
+  Future<TaskPersist?> getAccount(String id) async {
+    for (final task in _rows.values) {
+      if (task.url == id) return task;
+    }
+    return null;
+  }
+
   @override
-  Future<TaskPersist> insert(TaskPersist task) async => task;
+  Future<TaskPersist?> getTask(int id) async => _rows[id];
+  @override
+  Future<TaskPersist> insert(TaskPersist task) async {
+    final id = _rows.length + 1;
+    _rows[id] = task..id = id;
+    return task;
+  }
+
+  final _rows = <int, TaskPersist>{};
 }
 
 const _host = 'https://i.pximg.net';
@@ -346,8 +360,14 @@ void main() {
       await switchSource(tester, _mirror);
       await frames(tester);
       await store.saveImage(art(url));
-      await store.saveImage(art(other));
+      await Future.wait([
+        store.saveImage(art(other)),
+        store.saveImage(art(other)),
+      ]);
       expect(fetcher.queue, hasLength(4));
+      expect(fetcher.queue.map((t) => t.rowId), [1, 2, 3, 4]);
+      expect((fetcher.taskPersistProvider as _Tasks)._rows, hasLength(4));
+      expect((await fetcher.existingTask(fetcher.queue[2].image))?.id, 3);
       await switchSource(tester, 'i.pximg.net');
       await accounts.select(0);
       await frames(tester);
@@ -358,6 +378,8 @@ void main() {
         await store.saveToGallery(bytes!, task.illusts, task.fileName);
       }
       expect(saves, [_png(32), _png(33), _png(34), _png(35)]);
+      fetcher.cancelRow(2);
+      expect(fetcher.queue.map((t) => t.rowId), [1, 3, 4]);
       await accounts.select(1);
       await switchSource(tester, _mirror);
       await show(other, 35);
