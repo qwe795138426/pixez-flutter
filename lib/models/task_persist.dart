@@ -161,6 +161,16 @@ create table $tableAccount (
     return todo;
   }
 
+  Future<TaskPersist?> getTask(int id) async {
+    final rows = await db.query(
+      tableAccount,
+      where: '$columnId = ?',
+      whereArgs: [id],
+      limit: 1,
+    );
+    return rows.isEmpty ? null : TaskPersist.fromJson(rows.single);
+  }
+
   Future<TaskPersist?> getAccount(String id) async {
     List<Map<String, dynamic>> maps = await db.query(tableAccount,
         columns: [

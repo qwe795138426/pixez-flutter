@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
@@ -10,6 +11,17 @@ import 'package:rhttp/rhttp.dart' as r;
 /// file. Share only the wait for a keyed image, never a completed response.
 mixin SharedImageReads on CacheManager {
   final _pendingImages = <(String, String), Stream<FileResponse>>{};
+
+  /// Join an existing reader only. A miss must use the download worker's
+  /// captured transport, never the current UI adapter. Subscribe immediately.
+  Future<Uint8List>? joinOriginal(
+    String key,
+    String url,
+    void Function(int, int) onProgress,
+  ) {
+    final pending = _pendingImages[(key, url)];
+    return pending == null ? null : originalBytes(pending, onProgress);
+  }
 
   @override
   Stream<FileResponse> getFileStream(
@@ -57,6 +69,24 @@ mixin SharedImageReads on CacheManager {
   }
 }
 
+/// Both the queue and the worker must wait for the final file: the first
+/// frame may be stale, or the refresh may invalidate it with a 404.
+Future<Uint8List> originalBytes(
+  Stream<FileResponse> stream,
+  void Function(int, int) onProgress,
+) async {
+  FileInfo? latest;
+  await for (final result in stream) {
+    if (result is DownloadProgress) {
+      onProgress(result.downloaded, result.totalSize ?? 1);
+    } else if (result is FileInfo) {
+      latest = result;
+    }
+  }
+  if (latest == null) throw StateError('Missing original image');
+  return latest.file.readAsBytes();
+}
+
 /// Keep the existing disk cache, but normalize unknown transfer sizes to null.
 /// The Dio adapter uses -1, which is invalid for Flutter's ImageChunkEvent.
 class PixivCacheManager extends CacheManager with SharedImageReads {
@@ -98,7 +128,10 @@ class ImageFileService extends FileService {
       return underlying is r.RhttpConnectionException ||
           underlying is r.RhttpTimeoutException;
     }
-    if (cause is SocketException || cause is TimeoutException) return true;
+    if (cause is SocketException ||
+        cause is TimeoutException ||
+        cause is _IncompleteImage)
+      return true;
     if (error is! DioException) return false;
     final status = error.response?.statusCode;
     return error.type == DioExceptionType.connectionError ||
@@ -134,7 +167,12 @@ class ImageFileService extends FileService {
               throw TimeoutException('Image headers timed out');
             },
           );
-      return _ImageResponse(DioGetResponse(response), token);
+      // An adapter may already have decompressed the body. Its byte count
+      // cannot be compared with the encoded wire length.
+      final encodings = response.headers[HttpHeaders.contentEncodingHeader];
+      final encoded =
+          encodings?.any((v) => v.trim().toLowerCase() != 'identity') ?? false;
+      return _ImageResponse(DioGetResponse(response), token, encoded);
     }
 
     try {
@@ -147,13 +185,21 @@ class ImageFileService extends FileService {
   }
 }
 
+class _IncompleteImage implements Exception {
+  const _IncompleteImage();
+  @override
+  String toString() => 'Incomplete image transfer';
+}
+
 class _ImageResponse implements FileServiceResponse {
-  _ImageResponse(this.response, this.token);
+  _ImageResponse(this.response, this.token, this.encoded);
+  final bool encoded;
   final CancelToken token;
   final FileServiceResponse response;
 
   @override
   int? get contentLength {
+    if (encoded) return null;
     final length = response.contentLength;
     return length == null || length < 0 ? null : length;
   }
@@ -170,16 +216,34 @@ class _ImageResponse implements FileServiceResponse {
   }
 
   @override
-  Stream<List<int>> get content => response.content.timeout(
-    const Duration(seconds: 25),
-    onTimeout: (sink) {
-      // Some bytes may already have reached the cache file. Never append
-      // another response; terminate and let a fresh download replace it.
-      token.cancel('Image body timed out');
-      sink.addError(TimeoutException('Image body timed out'));
-      sink.close();
-    },
-  );
+  Stream<List<int>> get content async* {
+    final expected = contentLength;
+    var received = 0;
+    await for (final chunk in response.content.timeout(
+      const Duration(seconds: 25),
+      onTimeout: (sink) {
+        // Some bytes may already have reached the cache file. Never append
+        // another response; terminate and let a fresh download replace it.
+        token.cancel('Image body timed out');
+        sink.addError(TimeoutException('Image body timed out'));
+        sink.close();
+      },
+    )) {
+      received += chunk.length;
+      if (expected != null && received > expected) {
+        token.cancel('Invalid image length');
+        throw const _IncompleteImage();
+      }
+      yield chunk;
+    }
+    // A clean EOF is not proof of a complete image. Fail the stream before
+    // the cache publishes a truncated file. Do not restart a partial body.
+    if ((statusCode == HttpStatus.ok || statusCode == HttpStatus.accepted) &&
+        (received == 0 || (expected != null && received != expected))) {
+      throw const _IncompleteImage();
+    }
+  }
+
   @override
   String? get eTag => response.eTag;
   @override

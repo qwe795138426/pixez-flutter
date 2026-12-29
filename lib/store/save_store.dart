@@ -210,10 +210,9 @@ class SaveStore {
                           final id = entity.taskPersist.id;
                           if (id != null) {
                             final scope = PixivImageScope.current();
-                            await appContainer
-                                .read(fetcherProvider)
-                                .taskPersistProvider
-                                .remove(id);
+                            final fetcher = appContainer.read(fetcherProvider);
+                            fetcher.cancelRow(id);
+                            await fetcher.taskPersistProvider.remove(id);
                             _joinQueue(
                               entity.url,
                               entity.illusts,
@@ -273,14 +272,33 @@ class SaveStore {
     return directory;
   }
 
+  // Rapid taps can overlap before either database insert is visible. Keep
+  // only this short admission window, never completed or failed downloads.
+  final _joining = <String>{};
+
   Future<void> _joinQueue(
     String url,
     Illusts illusts,
     String fileName,
     PixivImageScope scope,
   ) async {
+    final image = scope.request(url);
+    if (!_joining.add(image.key)) return;
+    try {
+      await _enqueue(image, illusts, fileName);
+    } finally {
+      _joining.remove(image.key);
+    }
+  }
+
+  Future<void> _enqueue(
+    PixivImageRequest image,
+    Illusts illusts,
+    String fileName,
+  ) async {
+    final url = image.url;
     final fetcher = appContainer.read(fetcherProvider);
-    final result = await fetcher.taskPersistProvider.getAccount(url);
+    final result = await fetcher.existingTask(image);
     if (result != null) {
       streamController.add(
         SaveStream(
@@ -303,8 +321,8 @@ class SaveStore {
       url: url,
     );
     try {
-      await fetcher.taskPersistProvider.insert(taskPersist);
-      await fetcher.save(url, illusts, fileName, scope: scope);
+      final row = await fetcher.taskPersistProvider.insert(taskPersist);
+      await fetcher.save(image, illusts, fileName, rowId: row.id!);
     } catch (e) {}
   }
 
