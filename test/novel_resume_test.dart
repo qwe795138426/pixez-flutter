@@ -100,6 +100,43 @@ void main() {
     },
   );
 
+  test(
+    'cached batches stream in order but a reader restores one complete prefix',
+    () async {
+      final source = [line('a'), image, line('b'), image, line('c')];
+      final requests = <String>[];
+      final translator = NovelTranslation((text, _, token) async {
+        requests.add(text);
+        if (token is NovelRequestToken) token.onAttempt!(text.runes.length);
+        return text.toUpperCase();
+      });
+      final frames = <(String, double)>[];
+      final reports = <NovelProgress>[];
+      Future<void> run(CancelToken token) async {
+        frames.clear();
+        reports.clear();
+        await translator.run(source, config, token, (rows, fraction) {
+          expect(rows[1], same(image));
+          expect(rows[3], same(image));
+          frames.add((rows[0].text + rows[2].text + rows[4].text, fraction));
+        }, report: reports.add);
+      }
+
+      await run(NovelRequestToken());
+      await run(CancelToken());
+      expect(frames, [('Abc', 1 / 3), ('ABc', 2 / 3), ('ABC', 1.0)]);
+      await run(NovelRequestToken(singleBatch: true));
+      expect(frames, [('ABC', 1.0)]);
+      expect(reports.single, (done: 3, total: 3, attempts: 3, characters: 3));
+      expect(requests, ['a', 'b', 'c']);
+
+      source[4] = line('d');
+      await run(CancelToken());
+      expect(frames, [('Abd', 1 / 3), ('ABd', 2 / 3), ('ABD', 1.0)]);
+      expect(requests, ['a', 'b', 'c', 'd']);
+    },
+  );
+
   test('cancelled late reply cannot overwrite a new checkpoint', () async {
     final lateReply = Completer<String>();
     final calls = <String>[];

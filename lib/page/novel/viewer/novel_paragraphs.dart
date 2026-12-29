@@ -89,6 +89,16 @@ class NovelTranslation {
         update();
       };
     }
+    // Resume readers restore a checkpoint atomically so earlier translations
+    // never flash back to source. Ordinary callers expect every batch event,
+    // including hits, in row order.
+    final restorePrefix = token is NovelRequestToken;
+    void flushPrefix() {
+      if (!restorePrefix && done > 0) return; // Already published per batch.
+      update();
+      if (done > 0) publish(output, done / batches.length);
+    }
+
     var advanced = false;
     for (final part in batches) {
       if (token.isCancelled) throw token.cancelError!;
@@ -101,11 +111,7 @@ class NovelTranslation {
           token.paused = true;
           break;
         }
-        // Restore the checkpointed prefix at once, never flash earlier batches.
-        if (!advanced) {
-          update();
-          if (done > 0) publish(output, done / batches.length);
-        }
+        if (!advanced) flushPrefix();
         advanced = true;
       }
       final translated = saved ?? await request(batch, settings, token);
@@ -136,15 +142,12 @@ class NovelTranslation {
         }
       }
       done++;
-      if (advanced) {
+      if (advanced || !restorePrefix) {
         update();
         publish(output, done / batches.length);
       }
     }
-    if (!advanced) {
-      update();
-      if (done > 0) publish(output, 1);
-    }
+    if (!advanced) flushPrefix();
     return output;
   }
 }
