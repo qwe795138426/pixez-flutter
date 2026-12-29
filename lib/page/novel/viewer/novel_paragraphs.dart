@@ -1,5 +1,6 @@
 import 'package:dio/dio.dart';
 import 'package:pixez/translation/niutrans_client.dart';
+import 'package:pixez/translation/novel_progress.dart';
 import 'package:pixez/translation/translation_service.dart';
 
 import 'image_text.dart';
@@ -31,31 +32,29 @@ class NovelTranslation {
   final TranslateBatch request;
   final _completed = <String, String>{};
   String? _scope;
+  int _attempts = 0;
+  int _characters = 0;
 
   Future<List<NovelSpansData>> run(
     List<NovelSpansData> source,
     TranslationSettings settings,
     CancelToken token,
-    void Function(List<NovelSpansData> rows, double progress) publish,
-  ) async {
+    void Function(List<NovelSpansData> rows, double progress) publish, {
+    void Function(NovelProgress)? report,
+  }) async {
+    if (token.isCancelled) throw token.cancelError!;
     final scope = settings.textCacheScope;
     if (_scope != scope) {
       _completed.clear();
       _scope = scope;
+      _attempts = _characters = 0;
     }
     final output = source.toList();
-    final total = source.fold<int>(
-      0,
-      (n, row) => n + (row.type == NovelSpansType.normal ? row.text.length : 0),
-    );
-    var done = 0;
+    final batches = <({int start, int end, String text})>[];
     var i = 0;
     while (i < source.length) {
-      if (token.isCancelled) throw token.cancelError!;
       if (source[i].type != NovelSpansType.normal ||
           source[i].text.trim().isEmpty) {
-        if (source[i].type == NovelSpansType.normal)
-          done += source[i].text.length;
         i++;
         continue;
       }
@@ -66,12 +65,50 @@ class NovelTranslation {
         final length = source[i].text.runes.length;
         if (i > start && chars + 1 + length > 1600) break;
         chars += length + (i > start ? 1 : 0);
-        done += source[i++].text.length;
+        i++;
       }
-      final rows = source.sublist(start, i);
-      final batch = rows.map((row) => row.text).join('\n');
-      final translated =
-          _completed[batch] ?? await request(batch, settings, token);
+      batches.add((
+        start: start,
+        end: i,
+        text: source.getRange(start, i).map((row) => row.text).join('\n'),
+      ));
+    }
+
+    var done = 0;
+    void update() => report?.call((
+      done: done,
+      total: batches.length,
+      attempts: _attempts,
+      characters: _characters,
+    ));
+    if (token is NovelRequestToken) {
+      token.onAttempt = (count) {
+        if (token.isCancelled || _scope != scope) return;
+        _attempts++;
+        _characters += count;
+        update();
+      };
+    }
+    var advanced = false;
+    for (final part in batches) {
+      if (token.isCancelled) throw token.cancelError!;
+      final start = part.start;
+      final rows = source.sublist(start, part.end);
+      final batch = part.text;
+      final saved = _completed[batch];
+      if (saved == null) {
+        if (advanced && token is NovelRequestToken && token.singleBatch) {
+          token.paused = true;
+          break;
+        }
+        // Restore the checkpointed prefix at once, never flash earlier batches.
+        if (!advanced) {
+          update();
+          if (done > 0) publish(output, done / batches.length);
+        }
+        advanced = true;
+      }
+      final translated = saved ?? await request(batch, settings, token);
       if (token.isCancelled) throw token.cancelError!;
       if (translated.trim().isEmpty)
         throw const TranslationFailure('未收到有效译文，请重试');
@@ -98,7 +135,15 @@ class NovelTranslation {
           offset = end;
         }
       }
-      publish(output, done / total);
+      done++;
+      if (advanced) {
+        update();
+        publish(output, done / batches.length);
+      }
+    }
+    if (!advanced) {
+      update();
+      if (done > 0) publish(output, 1);
     }
     return output;
   }

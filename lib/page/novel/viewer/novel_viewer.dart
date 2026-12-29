@@ -45,6 +45,7 @@ import 'package:pixez/page/novel/viewer/novel_store.dart';
 import 'package:pixez/store/mute_store.dart';
 import 'package:pixez/store/user_setting.dart';
 import 'package:pixez/er/prefer.dart';
+import 'package:pixez/translation/novel_progress.dart';
 import 'package:pixez/translation/reader_translation.dart';
 
 import 'package:pixez/models/novel_viewer_persist.dart';
@@ -327,6 +328,7 @@ class _NovelChapterState extends ConsumerState<_NovelChapter> {
   final novelSpansGenerator = NovelSpansGenerator();
   ReaderTranslation<List<NovelSpansData>>? _translation;
   final _translationProgress = ValueNotifier<double>(0);
+  final _batches = ValueNotifier<NovelProgress?>(null);
 
   Future<void> initMethod() async {
     if (!Platform.isAndroid) return;
@@ -373,15 +375,21 @@ class _NovelChapterState extends ConsumerState<_NovelChapter> {
       _translation = translation = ReaderTranslation(
         TranslationKind.novel,
         (settings, token) async {
-          _translationProgress.value = 0;
-          return translator.run(ref.read(provider).spans, settings, token, (
-            rows,
-            progress,
-          ) {
-            if (!mounted || _closed || token.isCancelled) return;
-            _translationProgress.value = progress;
-            translation.publish(token, rows);
-          });
+          if (!translation.hasTranslation) _translationProgress.value = 0;
+          return translator.run(
+            ref.read(provider).spans,
+            settings,
+            token,
+            (rows, progress) {
+              if (!mounted || _closed || token.isCancelled) return;
+              _translationProgress.value = progress;
+              translation.publish(token, rows);
+            },
+            report: (value) {
+              if (mounted && !_closed && !token.isCancelled)
+                _batches.value = value;
+            },
+          );
         },
         available: () => ref.read(provider).spans.isNotEmpty,
         skipAutomatic: () =>
@@ -453,6 +461,7 @@ class _NovelChapterState extends ConsumerState<_NovelChapter> {
   void dispose() {
     _close();
     _translationProgress.dispose();
+    _batches.dispose();
     _lifecycle.dispose();
     _fraction.dispose();
     super.dispose();
@@ -632,7 +641,11 @@ class _NovelChapterState extends ConsumerState<_NovelChapter> {
           onPressed: () => _showSettings(context),
         ),
         if (_translation case final translation?)
-          TranslationMenu(state: translation, progress: _translationProgress),
+          TranslationMenu(
+            state: translation,
+            progress: _translationProgress,
+            batches: _batches,
+          ),
         Builder(
           builder: (context) {
             return IconButton(

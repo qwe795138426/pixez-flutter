@@ -9,6 +9,7 @@ import 'package:file/memory.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pixez/translation/niutrans_client.dart';
+import 'package:pixez/translation/novel_progress.dart';
 import 'package:pixez/translation/translation_service.dart';
 
 class _Files implements FileSystem {
@@ -99,6 +100,36 @@ void main() {
       service.text(source, settings, token ?? CancelToken());
   final failed = throwsA(isA<TranslationFailure>());
   final cancelled = throwsA(isA<DioException>());
+
+  test(
+    'attempts exclude cache hits, joined readers and rejected starts',
+    () async {
+      final attempts = <int>[];
+      Future<String> read(String source) => service.text(
+        source,
+        settings,
+        NovelRequestToken()..onAttempt = attempts.add,
+      );
+      foreground = false;
+      await expectLater(read('blocked'), failed);
+      foreground = true;
+      expect(attempts, isEmpty);
+      client.pending = Completer<String>();
+      final owner = read(' 𠮷a ');
+      await client.waitFor(1);
+      final joined = read('𠮷a');
+      client.pending!.complete('A');
+      expect(await owner, ' A ');
+      expect(await joined, 'A');
+      expect(await read('𠮷a'), 'A');
+      expect(attempts, [2]);
+      client.pending = null;
+      client.failAt = 2;
+      await expectLater(read('late'), failed);
+      expect(attempts, [2, 4]);
+      expect(client.calls, ['𠮷a', 'late']);
+    },
+  );
 
   test('opaque v2 keys isolate legacy, accounts, credentials and APIs; clear only chosen kind', () async {
     String hash(String data) => sha256.convert(utf8.encode(data)).toString();

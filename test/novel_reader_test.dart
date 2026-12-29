@@ -25,6 +25,7 @@ import 'package:pixez/store/account_store.dart';
 import 'package:pixez/store/reading_shelf.dart';
 import 'package:pixez/store/user_setting.dart';
 import 'package:pixez/translation/niutrans_client.dart' show NiuTransClient;
+import 'package:pixez/translation/novel_progress.dart';
 import 'package:pixez/translation/translation_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
@@ -390,6 +391,80 @@ void main() {
       expect(_line('source-2-1 '), findsOneWidget);
       expect(find.textContaining('obsolete result'), findsNothing);
       expect(ReadingShelf('test-novel').read().first.id, 2);
+    },
+  );
+
+  test(
+    'a cancelled lookup owner does not hide the surviving request attempt',
+    () async {
+      final cache = _DelayedCache();
+      final client = _PaidClient();
+      final service = TranslationService(
+        owner: () => 'fixture',
+        textCache: cache,
+        imageCache: cache,
+        client: client,
+      );
+      const config = TranslationSettings(textKey: 'fake');
+      final counts = <int>[];
+      final first = NovelRequestToken()..onAttempt = (_) => fail('cancelled');
+      final active = NovelRequestToken()..onAttempt = counts.add;
+      final cancelled = expectLater(
+        service.text('abc', config, first),
+        throwsA(isA<DioException>()),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(cache.reads, hasLength(1));
+      final waiting = service.text('abc', config, active);
+      first.cancel();
+      cache.first.complete();
+      await cancelled;
+      expect(await waiting, 'ABC');
+      expect(client.sent, ['abc']);
+      expect(counts, [3]);
+      expect(cache.reads, hasLength(1));
+    },
+  );
+
+  testWidgets(
+    'offline partial toggles and single-batch resume never replay a success',
+    (tester) async {
+      final calls = <String>[];
+      await _open(
+        tester,
+        {},
+        request: (text, settings, token) async {
+          calls.add(text);
+          (token as NovelRequestToken).onAttempt!(text.runes.length);
+          if (calls.length == 2) throw const TranslationFailure('offline');
+          return text.toUpperCase();
+        },
+      );
+      await _translationAction(tester, '翻译成简体中文');
+      await tester.pumpAndSettle();
+      expect(calls, hasLength(2));
+      expect(_line('SOURCE-1-1 '), findsOneWidget);
+      await tester.tap(find.byWidgetPredicate((w) => w is PopupMenuButton));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('本章已译 1/'), findsOneWidget);
+      expect(find.textContaining('尝试请求 2 次'), findsOneWidget);
+      expect(find.textContaining('超时也可能已扣费'), findsOneWidget);
+      await tester.tap(find.text('查看原文'));
+      await tester.pumpAndSettle();
+      expect(_line('source-1-1 '), findsOneWidget);
+      await _translationAction(tester, '查看译文');
+      expect(_line('SOURCE-1-1 '), findsOneWidget);
+      expect(calls, hasLength(2));
+      await _translationAction(tester, '仅续译一批');
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 5));
+      expect(calls, [calls.first, calls[1], calls[1]]);
+      expect(find.byIcon(Icons.pause_circle_outline), findsOneWidget);
+      await _translationAction(tester, '继续翻译');
+      await tester.pumpAndSettle();
+      expect(calls.length, greaterThan(3));
+      expect(calls.where((c) => c == calls.first), hasLength(1));
+      expect(calls.where((c) => c == calls[1]), hasLength(2));
     },
   );
 

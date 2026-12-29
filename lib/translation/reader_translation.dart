@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:dio/dio.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'novel_progress.dart';
 import 'translation_service.dart';
 
 final _simplified = RegExp(
@@ -62,6 +63,11 @@ class ReaderTranslation<T> extends ChangeNotifier {
   T? _translated;
   T? get result => enabled ? _translated : null;
   bool get hasTranslation => _translated != null;
+  bool get paused {
+    final token = _token;
+    return token is NovelRequestToken && token.paused;
+  }
+
   String? error;
   bool _disposed = false;
   CancelToken? _token;
@@ -124,6 +130,11 @@ class ReaderTranslation<T> extends ChangeNotifier {
   void toggle() {
     _manual = true;
     enabled = !enabled;
+    // Inspecting the original must not discard a partial novel or retry it.
+    if (kind == TranslationKind.novel && !busy && hasTranslation) {
+      notifyListeners();
+      return;
+    }
     if (busy || error != null) {
       _invalidate();
       busy = false;
@@ -141,12 +152,20 @@ class ReaderTranslation<T> extends ChangeNotifier {
 
   void reload({Duration delay = Duration.zero}) => _reload(delay: delay);
 
-  void _retry() {
-    if (busy || error == null) return;
-    _reload(keepTranslation: true);
+  void _retry({bool singleBatch = false}) {
+    if (busy || (error == null && !paused)) return;
+    if (kind == TranslationKind.novel) {
+      _manual = true;
+      enabled = true;
+    }
+    _reload(keepTranslation: true, singleBatch: singleBatch);
   }
 
-  void _reload({Duration delay = Duration.zero, bool keepTranslation = false}) {
+  void _reload({
+    Duration delay = Duration.zero,
+    bool keepTranslation = false,
+    bool singleBatch = false,
+  }) {
     _invalidate();
     // Only an explicit retry keeps the last batch visible until publication.
     if (!keepTranslation) _translated = null;
@@ -158,7 +177,7 @@ class ReaderTranslation<T> extends ChangeNotifier {
     if (busy) {
       final token = _token = kind == TranslationKind.manga
           ? MangaRequestToken()
-          : CancelToken();
+          : NovelRequestToken(singleBatch: singleBatch);
       _debounce = Timer(delay, () => _run(token));
     }
     notifyListeners();
@@ -172,6 +191,8 @@ class ReaderTranslation<T> extends ChangeNotifier {
     } catch (failure) {
       if (_token != token) return;
       error = failure is TranslationFailure ? failure.message : '翻译未完成，请稍后重试';
+    } finally {
+      if (token is NovelRequestToken) token.onAttempt = null;
     }
     busy = false;
     notifyListeners();
@@ -192,7 +213,7 @@ class ReaderTranslation<T> extends ChangeNotifier {
   }
 }
 
-enum _Action { toggle, cancel, retry, reloadSettings }
+enum _Action { toggle, cancel, retry, nextBatch, reloadSettings }
 
 class TranslationMenu<T> extends StatelessWidget {
   const TranslationMenu({
@@ -200,8 +221,10 @@ class TranslationMenu<T> extends StatelessWidget {
     required this.state,
     this.color,
     this.progress,
+    this.batches,
   });
   final ValueNotifier<double>? progress;
+  final ValueNotifier<NovelProgress?>? batches;
 
   final ReaderTranslation<T> state;
   final Color? color;
@@ -210,7 +233,13 @@ class TranslationMenu<T> extends StatelessWidget {
   Widget build(BuildContext context) {
     final error = state.error;
     return PopupMenuButton<(_Action, CancelToken?)>(
-      tooltip: error ?? (state.busy ? '正在翻译' : '阅读翻译'),
+      tooltip:
+          error ??
+          (state.busy
+              ? '正在翻译'
+              : state.paused
+              ? '已暂停，点按继续翻译'
+              : '阅读翻译'),
       icon: state.busy
           ? progress == null
                 ? const SizedBox.square(
@@ -232,7 +261,11 @@ class TranslationMenu<T> extends StatelessWidget {
                           ),
                   )
           : Icon(
-              error != null ? Icons.error_outline : Icons.translate,
+              error != null
+                  ? Icons.error_outline
+                  : state.paused
+                  ? Icons.pause_circle_outline
+                  : Icons.translate,
               color: color,
             ),
       itemBuilder: (_) {
@@ -268,10 +301,34 @@ class TranslationMenu<T> extends StatelessWidget {
               value: (_Action.reloadSettings, token),
               child: const Text('重试读取设置'),
             ),
-          if (error != null && configured)
+          if ((error != null || state.paused) && configured) ...[
             PopupMenuItem(
               value: (_Action.retry, token),
               child: Text(state.hasTranslation ? '继续翻译' : '重试翻译'),
+            ),
+            if (batches != null)
+              PopupMenuItem(
+                value: (_Action.nextBatch, token),
+                child: const Text('仅续译一批'),
+              ),
+          ],
+          if (configured && batches != null)
+            PopupMenuItem<(_Action, CancelToken?)>(
+              enabled: false,
+              child: ValueListenableBuilder<NovelProgress?>(
+                valueListenable: batches!,
+                builder: (context, value, _) => Text(
+                  [
+                    if (value != null) ...[
+                      '本章已译 ${value.done}/${value.total} 批 · 剩余 ${value.total - value.done} 批',
+                      '本次阅读尝试请求 ${value.attempts} 次 · ${value.characters} 字符',
+                    ],
+                    if (error != null) '超时也可能已扣费，重试前请确认。',
+                    '缓存命中不发请求。字符数仅供参考，费用以服务商账单为准。',
+                  ].join('\n'),
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ),
             ),
         ];
       },
@@ -288,6 +345,8 @@ class TranslationMenu<T> extends StatelessWidget {
             state.initialize();
           case _Action.retry:
             state._retry();
+          case _Action.nextBatch:
+            state._retry(singleBatch: true);
         }
       },
     );

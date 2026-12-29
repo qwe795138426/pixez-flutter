@@ -15,6 +15,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'niutrans_client.dart';
 import 'novel_translation_client.dart';
+import 'novel_progress.dart';
 
 export 'novel_translation_client.dart' show NovelTranslator;
 
@@ -408,6 +409,14 @@ class TranslationService {
         );
         if (cached != null && cached.trim().isNotEmpty) return cached;
         _beforeRequest(scope, flight);
+        // Attribute the flight once, even if the first reader left while the
+        // shared disk lookup was pending. This is not a provider receipt.
+        for (final caller
+            in flight.callers.keys.whereType<NovelRequestToken>()) {
+          if (caller.isCancelled || caller.onAttempt == null) continue;
+          caller.onAttempt!(trimmed.runes.length);
+          break;
+        }
         final translated = await _requestText(trimmed, settings, flight.token);
         if (translated.trim().isEmpty)
           throw const TranslationFailure('未收到有效译文，请重试');
