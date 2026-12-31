@@ -87,7 +87,7 @@ android {
         buildConfigField("boolean", "IS_GOOGLEPLAY", isGooglePlay.toString())
         manifestPlaceholders["pixezIsGooglePlay"] = isGooglePlay
         ndk {
-            abiFilters.addAll(arrayOf("arm64-v8a"))
+            if (isBuildingBundle) abiFilters.addAll(arrayOf("arm64-v8a")) else abiFilters.clear()
         }
     }
 
