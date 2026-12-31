@@ -5,7 +5,11 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:flutter_cache_manager_dio/flutter_cache_manager_dio.dart';
+import 'package:http/http.dart' as http;
+import 'package:image/image.dart' as img;
 import 'package:rhttp/rhttp.dart' as r;
+
+part 'original_recovery.dart';
 
 /// Different decode widths use different Flutter image keys but the same
 /// file. Share only the wait for a keyed image, never a completed response.
@@ -123,12 +127,12 @@ class PixivCacheManager extends CacheManager with SharedImageReads {
 
   /// Only the first call creates the manager; replace the Dio adapter to
   /// change network settings afterwards.
-  static void initialize(Dio dio) {
-    _instance ??= PixivCacheManager._(dio);
+  static void initialize(Dio dio, {ImageFileService? worker}) {
+    _instance ??= PixivCacheManager._(worker ?? ImageFileService(dio));
   }
 
-  PixivCacheManager._(Dio dio)
-    : super(Config(DioCacheManager.key, fileService: ImageFileService(dio)));
+  PixivCacheManager._(ImageFileService service)
+    : super(Config(DioCacheManager.key, fileService: service));
 }
 
 class ImageFileService extends FileService {
@@ -163,15 +167,21 @@ class ImageFileService extends FileService {
   }
 
   @override
-  Future<FileServiceResponse> get(
-    String url, {
-    Map<String, String>? headers,
+  Future<FileServiceResponse> get(String url, {Map<String, String>? headers}) =>
+      _fetch(url, headers);
+
+  Future<_ImageResponse> _fetch(
+    String url,
+    Map<String, String>? headers, {
+    _OriginalRead? read,
+    bool retryHeaders = true,
   }) async {
     // Retry once inside the cache manager's coalesced request, never per tile.
     // Some adapters don't implement Dio's connectTimeout. Bound the time to
     // response headers independently of the timeout between body chunks.
-    Future<FileServiceResponse> attempt() async {
+    Future<_ImageResponse> attempt() async {
       final token = CancelToken();
+      read?.check();
       final response = await dio
           .get<ResponseBody>(
             url,
@@ -193,13 +203,13 @@ class ImageFileService extends FileService {
       final encodings = response.headers[HttpHeaders.contentEncodingHeader];
       final encoded =
           encodings?.any((v) => v.trim().toLowerCase() != 'identity') ?? false;
-      return _ImageResponse(DioGetResponse(response), token, encoded);
+      return _ImageResponse(response, token, encoded);
     }
 
     try {
       return await attempt();
     } catch (error) {
-      if (!transient(error)) rethrow;
+      if (!retryHeaders || !transient(error)) rethrow;
       await Future<void>.delayed(retryDelay);
       return await attempt();
     }
@@ -212,8 +222,15 @@ class _IncompleteImage implements Exception {
   String toString() => 'Incomplete image transfer';
 }
 
+class _ExcessImage extends _IncompleteImage {
+  const _ExcessImage();
+}
+
 class _ImageResponse implements FileServiceResponse {
-  _ImageResponse(this.response, this.token, this.encoded);
+  _ImageResponse(Response<ResponseBody> raw, this.token, this.encoded)
+    : response = DioGetResponse(raw),
+      headers = raw.headers;
+  final Headers headers;
   final bool encoded;
   final CancelToken token;
   final FileServiceResponse response;
@@ -246,8 +263,8 @@ class _ImageResponse implements FileServiceResponse {
     await for (final chunk in body.timeout(
       const Duration(seconds: 25),
       onTimeout: (sink) {
-        // Some bytes may already have reached the cache file. Never append
-        // another response; terminate and let a fresh download replace it.
+        // End this response. Only the worker can recover a staged prefix,
+        // before a single byte has been handed to the cache writer.
         token.cancel('Image body timed out');
         sink.addError(TimeoutException('Image body timed out'));
         sink.close();
@@ -256,7 +273,7 @@ class _ImageResponse implements FileServiceResponse {
       received += chunk.length;
       if (expected != null && received > expected) {
         token.cancel('Invalid image length');
-        throw const _IncompleteImage();
+        throw const _ExcessImage();
       }
       yield chunk;
     }
