@@ -107,7 +107,7 @@ jobs:
             grep -Fxq "native-code: '$abi'" "$badging"
             case "$GITHUB_REF" in
               refs/heads/ci/pixez-personal29)
-                grep -Eq "^package: name='com[.]perol[.]pixez' versionCode='10010181' versionName='0[.]9[.]115 Personal 30'( |$)" "$badging" ;;
+                grep -Eq "^package: name='com[.]perol[.]pixez' versionCode='10010182' versionName='0[.]9[.]115 Personal 31'( |$)" "$badging" ;;
               *) exit 1 ;;
             esac
             "$zipalign" -c -P 16 4 "$apk"
