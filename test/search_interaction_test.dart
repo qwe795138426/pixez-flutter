@@ -794,6 +794,10 @@ void main() {
       await tester.pumpAndSettle();
       expect(searches, hasLength(1));
       expect(searches.single.queryParameters['sort'], 'date_asc');
+      expect(
+        searches.single.uri.queryParametersAll['include_translated_tag_results'],
+        ['true'],
+      );
       expect(tester.takeException(), isNull);
       print(
         'T2_EVIDENCE $scope filters requests=1 sort=date_asc overflow=0; 320px/textScale=2',
@@ -814,11 +818,13 @@ void main() {
         final q = r.uri.queryParameters;
         if (r.method != 'GET' ||
             r.uri.path != '/v1/search/novel' ||
+            r.uri.queryParametersAll.values.any((values) => values.length != 1) ||
             q['filter'] != 'for_android' ||
-            q['merge_plain_keyword_results'] != 'true')
+            q['merge_plain_keyword_results'] != 'true' ||
+            q['include_translated_tag_results'] != 'true')
           return null;
-        if (!(q.length == 3 && q['word'] == word ||
-            q.length == 5 &&
+        if (!(q.length == 4 && q['word'] == word ||
+            q.length == 6 &&
                 q['word'] == '$word 100users入り' &&
                 q['sort'] == 'date_desc' &&
                 q['search_target'] == 'partial_match_for_tags'))
