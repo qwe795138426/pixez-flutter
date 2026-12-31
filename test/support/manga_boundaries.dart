@@ -238,6 +238,14 @@ void _springCases() {
       double over() => top
           ? pos.minScrollExtent - pos.pixels
           : pos.pixels - pos.maxScrollExtent;
+      // The first jump can hit the bottom of a numbered placeholder. A late
+      // preview grows the range while the reader preserves the center page.
+      // Position the gesture at the decoded edge, not the old scroll extent.
+      if (!top && pos.extentAfter > .01) {
+        expect(gap(), closeTo(over(), .1));
+        r.scroll.jumpTo(pos.maxScrollExtent);
+        await r.render.frames(count: 4);
+      }
       expect(edge().height, closeTo(540, .1));
       expect(gap(), closeTo(0, .1));
       if (bounce) {
