@@ -5,6 +5,7 @@ on:
     branches-ignore:
       - ci/pixez-android-unsigned
       - ci/pixez-personal28
+      - ci/pixez-personal29
     tags:
       - "**"
   pull_request: 
