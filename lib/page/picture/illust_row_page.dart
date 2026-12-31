@@ -406,7 +406,10 @@ class _IllustRowPageState extends ConsumerState<IllustRowPage>
                               },
                             ),
                           ),
-                          _buildRecom(aboutState),
+                          _buildRecom(aboutState, userSetting.relatedColumns),
+                          if (userSetting.relatedColumns == 2 &&
+                              aboutState.illusts.isNotEmpty)
+                            IllustDetailContent.relatedGridClearance,
                         ],
                       ),
                     ),
@@ -438,11 +441,13 @@ class _IllustRowPageState extends ConsumerState<IllustRowPage>
     );
   }
 
-  SliverGrid _buildRecom(IllustAboutState aboutState) {
+  SliverGrid _buildRecom(IllustAboutState aboutState, int columns) {
     return SliverGrid(
+      key: ValueKey(('related-grid', widget.id)),
       delegate: SliverChildBuilderDelegate((BuildContext context, int index) {
         final list = aboutState.illusts;
         return InkWell(
+          key: ValueKey(('related', list[index].id, index)),
           onTap: () {
             HapticUtil.selectionClick();
             Leader.push(
@@ -467,7 +472,7 @@ class _IllustRowPageState extends ConsumerState<IllustRowPage>
         );
       }, childCount: aboutState.illusts.length),
       gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: 3,
+        crossAxisCount: columns,
       ),
     );
   }

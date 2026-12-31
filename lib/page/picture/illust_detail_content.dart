@@ -26,6 +26,14 @@ import 'package:pixez/utils/haptic_util.dart';
 import 'package:share_plus/share_plus.dart';
 
 class IllustDetailContent extends ConsumerStatefulWidget {
+  // Let the final two-column row scroll above the 56dp bookmark button.
+  static const relatedGridClearance = SliverToBoxAdapter(
+    child: SafeArea(
+      top: false,
+      child: SizedBox(height: 56 + kFloatingActionButtonMargin),
+    ),
+  );
+
   final Illusts illusts;
   final VoidCallback loadAbout;
   const IllustDetailContent({

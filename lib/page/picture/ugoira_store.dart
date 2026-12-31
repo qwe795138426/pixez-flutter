@@ -41,6 +41,30 @@ part 'ugoira_store.g.dart';
 
 enum UgoiraStatus { pre, progress, play }
 
+enum ZipExportResult { cancelled, busy, failed, success }
+
+Future<ZipExportResult> exportAndroidZip(String name, Uint8List data) async {
+  final String? uri;
+  try {
+    uri = await SAFPlugin.createFile(name, 'application/zip');
+  } on PlatformException catch (error) {
+    return error.code == 'PICKER_BUSY'
+        ? ZipExportResult.busy
+        : ZipExportResult.failed;
+  } catch (_) {
+    return ZipExportResult.failed;
+  }
+  if (uri == null) return ZipExportResult.cancelled;
+
+  // A selected document may already contain data. Never delete or retry it.
+  try {
+    await SAFPlugin.writeUri(uri, data);
+    return ZipExportResult.success;
+  } catch (_) {
+    return ZipExportResult.failed;
+  }
+}
+
 @freezed
 abstract class UgoiraState with _$UgoiraState {
   const factory UgoiraState({
@@ -53,10 +77,25 @@ abstract class UgoiraState with _$UgoiraState {
   }) = _UgoiraState;
 }
 
+extension UgoiraProgress on UgoiraState {
+  // Material takes a fraction, Fluent takes a percentage. Both accept null.
+  double? downloadProgress({double scale = 1}) =>
+      total <= 0 ? null : (count / total).clamp(0.0, 1.0) * scale;
+}
+
 @riverpod
 class UgoiraStore extends _$UgoiraStore {
+  // Claims are shared only by active requests for this ID in the UI isolate.
+  // A later request supersedes an earlier one, even across ProviderContainers.
+  static final _writers = <int, Object>{};
+  Directory? _playback;
+
   @override
   UgoiraState build(int id) {
+    ref.onDispose(() {
+      _discard(_playback);
+      _playback = null;
+    });
     return const UgoiraState();
   }
 
@@ -71,19 +110,18 @@ class UgoiraStore extends _$UgoiraStore {
         String zipFileName = await buildSaveFileName(illusts, 0, ".zip");
         zipFileName = applySingleFolder(illusts, zipFileName);
         if (Platform.isAndroid) {
-          try {
-            String? uriString = await SAFPlugin.createFile(
-              zipFileName,
-              "application/zip",
-            );
-            uriString!;
-            await SAFPlugin.writeUri(uriString, data);
-            BotToast.showText(text: "export success");
-            return;
-          } catch (e) {
-            BotToast.showText(text: "export cancelled");
-            return;
-          }
+          final result = await exportAndroidZip(zipFileName, data);
+          BotToast.showText(
+            text: switch (result) {
+              ZipExportResult.cancelled => 'export cancelled',
+              ZipExportResult.busy =>
+                'File picker busy. Retry export when it closes.',
+              ZipExportResult.failed =>
+                'ZIP export failed. Select Export to retry.',
+              ZipExportResult.success => 'export success',
+            },
+          );
+          return;
         }
         final success = await DocumentPlugin.save(data, zipFileName);
         if (success == true) {
@@ -107,6 +145,11 @@ class UgoiraStore extends _$UgoiraStore {
       BotToast.showText(text: "not ready");
       return;
     }
+    // The encoder may continue reading the private files after autoDispose.
+    final lifetime = ref;
+    final playback = _playback;
+    final drawPool = state.drawPool;
+    _playback = null;
     try {
       state = state.copyWith(isEncoding: true);
       final gifName = await buildSaveFileName(illusts, 0, ".gif");
@@ -114,7 +157,7 @@ class UgoiraStore extends _$UgoiraStore {
       final frameDelays = frames.map((frame) => frame.delay).toList();
       final targetName = applySingleFolder(illusts, gifName);
       final files = {
-        for (final file in state.drawPool.whereType<File>())
+        for (final file in drawPool.whereType<File>())
           file.uri.pathSegments.last: file.path,
       };
       final framePaths = [
@@ -142,7 +185,7 @@ class UgoiraStore extends _$UgoiraStore {
         return;
       }
       BotToast.showText(text: "[GifSaved] $gifName");
-      if (!ref.mounted) return;
+      if (!lifetime.mounted) return;
       await _autoBookmarkAfterSave(illusts);
     } on PlatformException catch (e) {
       BotToast.showText(text: "encode failed: ${e.message ?? e.toString()}");
@@ -150,8 +193,11 @@ class UgoiraStore extends _$UgoiraStore {
       LPrinter.d(e);
       BotToast.showText(text: "encode failed: $e");
     } finally {
-      if (ref.mounted) {
+      if (lifetime.mounted) {
+        _playback = playback;
         state = state.copyWith(isEncoding: false);
+      } else {
+        _discard(playback);
       }
     }
   }
@@ -169,96 +215,131 @@ class UgoiraStore extends _$UgoiraStore {
     }
   }
 
-  Future<void> unZip() async {
-    Directory tempDir = await getTemporaryDirectory();
-    if (!ref.mounted) return;
-    String tempPath = tempDir.path;
-    String fullPath = "$tempPath/${id}.zip";
-    File fullPathFile = File(fullPath);
+  static void _discard(Directory? privateDir) {
+    if (privateDir == null) return;
     try {
-      // Read the Zip file from disk.
-      final bytes = fullPathFile.readAsBytesSync();
-
-      // Decode the Zip file
-      final archive = ZipDecoder().decodeBytes(bytes);
-
-      // Extract the contents of the Zip archive to disk.
-      for (final file in archive) {
-        final filename = file.name;
-        if (file.isFile) {
-          final data = file.content as List<int>;
-          File('$tempPath/$id/' + filename)
-            ..createSync(recursive: true)
-            ..writeAsBytesSync(data);
-        } else {
-          Directory('$tempPath/$id/' + filename)..create(recursive: true);
-        }
-      }
-      Directory zipDirectory = Directory('$tempPath/$id/');
-      var listSync = zipDirectory.listSync();
-      listSync.sort((l, r) => l.path.compareTo(r.path));
-      state = state.copyWith(drawPool: listSync, status: UgoiraStatus.play);
-    } catch (e) {
-      if (fullPathFile.existsSync()) fullPathFile.deleteSync();
-      if (Directory('$tempPath/$id/').existsSync()) {
-        Directory('$tempPath/$id/').deleteSync(recursive: true);
-      }
-      state = state.copyWith(status: UgoiraStatus.pre);
+      privateDir.deleteSync(recursive: true);
+    } on FileSystemException catch (error) {
+      // The OS can also evict files from the temporary directory.
+      LPrinter.d(error);
     }
   }
 
+  static List<File> _extract(File zip, Directory work, List<Frame> frames) {
+    final archive = ZipDecoder().decodeBytes(
+      zip.readAsBytesSync(),
+      verify: true,
+    );
+    final output = Directory('${work.path}/frames')..createSync();
+    final files = <File>[];
+    for (final frame in frames) {
+      final name = frame.file;
+      final entry = archive.find(name);
+      if (name.isEmpty ||
+          name == '.' ||
+          name == '..' ||
+          name.contains('/') ||
+          name.contains('\\') ||
+          name.contains(':') ||
+          entry == null ||
+          !entry.isFile ||
+          entry.isSymbolicLink ||
+          entry.size == 0) {
+        throw const FormatException('Missing or invalid ugoira frame');
+      }
+      final bytes = entry.content;
+      if (bytes.length != entry.size) {
+        throw const FormatException('Incomplete ugoira frame');
+      }
+      files.add(File('${output.path}/$name')..writeAsBytesSync(bytes));
+    }
+    return files;
+  }
+
   Future<void> downloadAndUnzip() async {
-    state = state.copyWith(status: UgoiraStatus.progress);
-    Directory tempDir = await getTemporaryDirectory();
-    String tempPath = tempDir.path;
-    String fullPath = "$tempPath/$id.zip";
-    File fullPathFile = File(fullPath);
+    if (state.status == UgoiraStatus.progress ||
+        state.status == UgoiraStatus.play) {
+      return;
+    }
+    final lifetime = ref;
+    final key = id;
+    final claim = Object();
+    _writers[key] = claim;
+    bool current() => lifetime.mounted && identical(_writers[key], claim);
+    void release() {
+      if (identical(_writers[key], claim)) _writers.remove(key);
+    }
+
+    final unregister = lifetime.onDispose(release);
+    Directory? work;
     try {
-      final ugoiraMetadataResponse = await apiClient.getUgoiraMetadata(id);
-      if (!ref.mounted) return;
-      state = state.copyWith(ugoiraMetadataResponse: ugoiraMetadataResponse);
-      String zipUrl =
-          state.ugoiraMetadataResponse!.ugoiraMetadata.zipUrls.medium;
-      final setting = ref.read(userSettingProvider);
-      final sourceZipUrl = PixivImageSource.resolve(
-        zipUrl,
-        networkMode: setting.networkMode,
-        pictureSource: setting.pictureSource,
-      );
-      if (!fullPathFile.existsSync()) {
-        var dio = Dio(
-          BaseOptions(
-            headers: Hoster.header(
-              url: state.ugoiraMetadataResponse!.ugoiraMetadata.zipUrls.medium,
-            ),
-          ),
-        );
-        if (setting.networkMode.usesAppTransport) {
-          dio.httpClientAdapter = await ApiClient.createCompatibleClient();
-          if (!ref.mounted) return;
+      state = state.copyWith(status: UgoiraStatus.progress, count: 0, total: 0);
+      final temp = await getTemporaryDirectory();
+      if (!current()) return;
+      final response = await apiClient.getUgoiraMetadata(key);
+      if (!current()) return;
+      final metadata = response.ugoiraMetadata;
+      if (metadata.frames.isEmpty) return;
+      state = state.copyWith(ugoiraMetadataResponse: response);
+      if (!current()) return;
+      final cache = File('${temp.path}/$key.zip');
+      work = temp.createTempSync('ugoira-$key-');
+      List<File>? files;
+      if (cache.existsSync()) {
+        try {
+          files = _extract(cache, work, metadata.frames);
+        } on FormatException {
+          // A legacy writer may have left a partial ZIP. Keep it in place
+          // until a verified replacement exists. Disk errors do not refetch.
+          _discard(work);
+          work = temp.createTempSync('ugoira-$key-');
         }
-        dio.download(
-          sourceZipUrl,
-          fullPath,
-          onReceiveProgress: (int count, int total) {
-            if (!ref.mounted) return;
-            state = state.copyWith(count: count, total: total);
-            if (count / total == 1) {
-              unZip();
-            }
-          },
-          deleteOnError: true,
+      }
+      if (files == null) {
+        final part = File('${work.path}/$key.zip.part');
+        final setting = ref.read(userSettingProvider);
+        final zipUrl = metadata.zipUrls.medium;
+        final source = PixivImageSource.resolve(
+          zipUrl,
+          networkMode: setting.networkMode,
+          pictureSource: setting.pictureSource,
         );
-      } else {
-        unZip();
+        final dio = Dio(BaseOptions(headers: Hoster.header(url: zipUrl)));
+        try {
+          if (setting.networkMode.usesAppTransport) {
+            dio.httpClientAdapter = await ApiClient.createCompatibleClient();
+            if (!current()) return;
+          }
+          // As in ControlNet #1407, await file close, not a progress fraction.
+          await dio.download(
+            source,
+            part.path,
+            onReceiveProgress: (count, total) {
+              if (current()) state = state.copyWith(count: count, total: total);
+            },
+          );
+        } finally {
+          dio.close();
+        }
+        if (!current()) return;
+        files = _extract(part, work, metadata.frames);
+        // Same filesystem; no await or state notification between ownership
+        // check and atomic publication. Never unlink the shared cache first.
+        if (!current()) return;
+        part.renameSync(cache.path);
       }
-    } catch (e) {
-      if (!ref.mounted) return;
-      if (fullPathFile.existsSync()) fullPathFile.deleteSync();
-      if (Directory('$tempPath/$id/').existsSync()) {
-        Directory('$tempPath/$id/').deleteSync(recursive: true);
+      _playback = work;
+      work = null;
+      state = state.copyWith(drawPool: files, status: UgoiraStatus.play);
+    } catch (error) {
+      LPrinter.d('Ugoira load failed: ${error.runtimeType}');
+    } finally {
+      if (lifetime.mounted) unregister();
+      release();
+      _discard(work);
+      if (lifetime.mounted && state.status == UgoiraStatus.progress) {
+        state = state.copyWith(status: UgoiraStatus.pre, count: 0, total: 0);
       }
-      state = state.copyWith(status: UgoiraStatus.pre);
     }
   }
 }

@@ -493,12 +493,14 @@ class _IllustVerticalPageState extends ConsumerState<IllustVerticalPage>
             ),
           ),
           SliverGrid(
+            key: ValueKey(('related-grid', widget.id)),
             delegate: SliverChildBuilderDelegate((
               BuildContext context,
               int index,
             ) {
               final list = aboutState.illusts;
               return InkWell(
+                key: ValueKey(('related', list[index].id, index)),
                 onTap: () {
                   HapticUtil.selectionClick();
                   Leader.push(
@@ -551,9 +553,11 @@ class _IllustVerticalPageState extends ConsumerState<IllustVerticalPage>
               );
             }, childCount: aboutState.illusts.length),
             gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: 3,
+              crossAxisCount: userSetting.relatedColumns,
             ),
           ),
+          if (userSetting.relatedColumns == 2 && aboutState.illusts.isNotEmpty)
+            IllustDetailContent.relatedGridClearance,
         ],
       ),
     );

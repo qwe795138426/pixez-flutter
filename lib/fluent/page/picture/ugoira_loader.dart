@@ -72,13 +72,13 @@ class _UgoiraLoaderState extends ConsumerState<UgoiraLoader> {
               ),
               MenuFlyoutSeparator(),
               MenuFlyoutItem(
-                text: Text(I18n.of(context).encode),
+                text: Text(I18n.of(context).ugoira_save_gif),
                 onPressed: () async {
                   await store.encodeGif(widget.illusts);
                 },
               ),
               MenuFlyoutItem(
-                text: Text(I18n.of(context).export),
+                text: Text(I18n.of(context).ugoira_export_zip),
                 onPressed: () async {
                   await store.export(widget.illusts);
                 },
@@ -90,7 +90,7 @@ class _UgoiraLoaderState extends ConsumerState<UgoiraLoader> {
           return Column(
             children: <Widget>[
               PixivImage(widget.illusts.imageUrls.medium),
-              ProgressBar(value: ugoiraState.count / ugoiraState.total),
+              ProgressBar(value: ugoiraState.downloadProgress(scale: 100)),
             ],
           );
         return Container(

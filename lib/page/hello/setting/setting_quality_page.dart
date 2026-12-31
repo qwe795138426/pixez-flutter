@@ -278,6 +278,18 @@ class _SettingQualityPageState extends ConsumerState<SettingQualityPage>
             ),
           ),
           ListTile(
+            key: const ValueKey('related-columns'),
+            leading: const Icon(Icons.grid_view_outlined),
+            title: Text(I18n.of(context).related_image_columns),
+            trailing: SettingSelectMenu(
+              index: userSetting.relatedColumns - 2,
+              items: const ['2', '3'],
+              onChange: (index) => ref
+                  .read(userSettingProvider.notifier)
+                  .setRelatedColumns(index + 2),
+            ),
+          ),
+          ListTile(
             key: const ValueKey('downloads'),
             leading: const Icon(Icons.task),
             title: Text(I18n.of(context).max_download_task_running_count),

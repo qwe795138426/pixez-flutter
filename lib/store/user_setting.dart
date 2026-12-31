@@ -77,6 +77,7 @@ abstract class UserSettingState with _$UserSettingState {
     @Default(WelcomePageType.home) WelcomePageType welcomePageType,
     @Default(2) int crossCount,
     @Default(4) int hCrossCount,
+    @Default(3) int relatedColumns,
     int? displayMode,
     @Default(NetworkMode.ech) NetworkMode networkMode,
     @Default(NetworkMode.ech) NetworkMode oauthNetworkMode,
@@ -158,6 +159,7 @@ class UserSetting extends _$UserSetting {
       "welcome_page_num_ios_migration_v2";
   static const String CROSS_COUNT_KEY = "cross_count";
   static const String H_CROSS_COUNT_KEY = "h_cross_count";
+  static const String RELATED_COLUMNS_KEY = 'related_illustration_columns';
   static const String PICTURE_QUALITY_KEY = "picture_quality";
   static const String MANGA_QUALITY_KEY = "manga_quality";
   static const String IS_BANGS_KEY = "is_bangs";
@@ -590,6 +592,7 @@ class UserSetting extends _$UserSetting {
     state = state.copyWith(
       zoomQuality: prefs.getInt(ZOOM_QUALITY_KEY) ?? 0,
       feedPreviewQuality: prefs.getInt(FEED_PREVIEW_QUALITY) ?? 0,
+      relatedColumns: _relatedColumns(prefs.get(RELATED_COLUMNS_KEY)),
       singleFolder: prefs.getBool(SINGLE_FOLDER_KEY) ?? false,
       displayMode: prefs.getInt('display_mode'),
       hIsNotAllow: prefs.getBool('h_is_not_allow') ?? false,
@@ -691,6 +694,16 @@ class UserSetting extends _$UserSetting {
   Future<void> setPictureQuality(int value) async {
     await prefs.setInt(PICTURE_QUALITY_KEY, value);
     state = state.copyWith(pictureQuality: value);
+  }
+
+  // Related thumbnails have their own density, independent of gallery layout.
+  static int _relatedColumns(Object? value) =>
+      value is int && value == 2 ? 2 : 3;
+
+  Future<void> setRelatedColumns(int value) async {
+    final columns = _relatedColumns(value);
+    state = state.copyWith(relatedColumns: columns);
+    await prefs.setInt(RELATED_COLUMNS_KEY, columns);
   }
 
   Future<void> setCrossCount(int value) async {

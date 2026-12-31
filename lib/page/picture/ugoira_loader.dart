@@ -62,13 +62,13 @@ class _UgoiraLoaderState extends ConsumerState<UgoiraLoader> {
                       children: [
                         ListTile(title: Text(I18n.of(context).encode_message)),
                         ListTile(
-                          title: Text(I18n.of(context).encode),
+                          title: Text(I18n.of(context).ugoira_save_gif),
                           onTap: () {
                             Navigator.of(context).pop('OK');
                           },
                         ),
                         ListTile(
-                          title: Text(I18n.of(context).export),
+                          title: Text(I18n.of(context).ugoira_export_zip),
                           onTap: () {
                             Navigator.of(context).pop('EXPORT');
                           },
@@ -122,7 +122,7 @@ class _UgoiraLoaderState extends ConsumerState<UgoiraLoader> {
                 valueColor: AlwaysStoppedAnimation(
                   Theme.of(context).colorScheme.secondary,
                 ),
-                value: ugoiraState.count / ugoiraState.total,
+                value: ugoiraState.downloadProgress(),
               ),
             ],
           );
