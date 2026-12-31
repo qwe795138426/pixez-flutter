@@ -468,6 +468,7 @@ class ApiClient {
       queryParameters: notNullMap({
         "filter": Platform.isAndroid ? "for_android" : "for_ios",
         "merge_plain_keyword_results": true,
+        "include_translated_tag_results": true,
         "sort": sort,
         "search_ai_type": search_ai_type,
         "search_target": search_target,
@@ -491,6 +492,7 @@ class ApiClient {
     return httpClient.get(
       "/v1/search/novel?filter=for_android&merge_plain_keyword_results=true",
       queryParameters: notNullMap({
+        "include_translated_tag_results": true,
         "sort": sort,
         "search_target": search_target,
         "start_date": getFormatDate(start_date),
