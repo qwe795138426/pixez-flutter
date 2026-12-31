@@ -6,6 +6,7 @@ import 'package:cached_network_image/cached_network_image.dart'
 import 'package:dio/dio.dart'
     show CancelToken, DioException, RequestOptions, Response;
 import 'package:file/file.dart' show File;
+import 'package:flutter/gestures.dart' show PointerScrollEvent;
 import 'package:flutter/rendering.dart' show RenderImage;
 import 'package:flutter_cache_manager/flutter_cache_manager.dart'
     show FileInfo, FileResponse, FileSource;
@@ -787,6 +788,38 @@ void main() {
     }
     await r.leave();
   }, mixed: true);
+
+  for (final wheel in [false, true]) {
+    _case(
+      'reflow: a later page resizing cannot undo a ${wheel ? 'wheel step' : 'jump'}',
+      (r) async {
+        await r.render.waitFor(r.frame(1));
+        // Hold the fifth page at the preview height until the input frame.
+        r.files.images[_url(4, 'medium')] = r.files.images[_url(0, 'medium')]!;
+        final publish = await _prepareBatch(r, {4: 2400});
+        await r.moveTo(1, .92);
+        await r.render.waitFor(r.frame(2));
+        await _previews(r, [4]);
+        expect(r.tester.getRect(r.page(4)).height, closeTo(450, 1));
+        publish();
+        if (wheel) {
+          final center = r.tester.getCenter(r.view);
+          final delta = r.tester.getCenter(r.page(2)).dy - center.dy;
+          await r.tester.sendEventToBinding(
+            PointerScrollEvent(position: center, scrollDelta: Offset(0, delta)),
+          );
+          await r.render.frames(count: 8);
+          r.checkAnchor(2, within: .5);
+        } else {
+          await r.moveTo(2, .5);
+        }
+        expect(r.tester.getRect(r.page(4)).height, closeTo(2250, 1));
+        await _verifyTarget(r, 2);
+        await r.leave();
+      },
+      mixed: true,
+    );
+  }
 
   _case('reflow: a settings read cannot authorize a page that lost center', (
     r,

@@ -44,6 +44,7 @@ class _ArtworkScrollViewState extends State<ArtworkScrollView>
   (int, double)? _anchor;
   bool _scheduled = false;
   bool _realign = false;
+  bool _scrolledSinceSample = false;
   bool _dirty = false;
   bool _settle = false;
   bool _paused = false;
@@ -120,7 +121,11 @@ class _ArtworkScrollViewState extends State<ArtworkScrollView>
       if (!p.hasContentDimensions || p.viewportDimension <= 0) return;
       final center = p.viewportDimension / 2;
       final anchor = _anchor;
-      final align = _realign && !p.isScrollingNotifier.value;
+      // A jump or wheel step can start and end before this frame. Keep the
+      // sliver's height correction, but don't jump back to the old center.
+      final align =
+          _realign && !_scrolledSinceSample && !p.isScrollingNotifier.value;
+      _scrolledSinceSample = false;
       _realign = false;
       (int, double)? current;
       for (final key in [_before, _after]) {
@@ -218,6 +223,7 @@ class _ArtworkScrollViewState extends State<ArtworkScrollView>
                     return false;
                   if (event is ScrollUpdateNotification) {
                     _initialCover = false;
+                    _scrolledSinceSample = true;
                     _dirty = true;
                     _schedule();
                   } else if (event is ScrollEndNotification) {
