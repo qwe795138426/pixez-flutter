@@ -358,6 +358,51 @@ void _springCases() {
 }
 
 void _boundaryCases() {
+  late void Function() growTail;
+  _case(
+    'boundary: two growing pages at rest do not start a spring',
+    (r) async {
+      final tester = r.tester;
+      final pos = r.scroll.position;
+      final pane = tester.getRect(r.view);
+      for (var n = 0; n < 6; n++) {
+        r.scroll.jumpTo(pos.maxScrollExtent);
+        await r.render.frames(count: 4);
+        if (pos.extentAfter < .01 && r.page(23).evaluate().isNotEmpty) break;
+      }
+      await _previews(r, [22, 23]);
+      Rect page(int i) => tester.getRect(r.page(i));
+      expect(pos.pixels, closeTo(pos.maxScrollExtent, .1));
+      expect(page(22).height, closeTo(90, .1));
+      expect(page(23).height, closeTo(90, .1));
+      final fraction = (pane.center.dy - page(22).top) / page(22).height;
+      expect(fraction, inExclusiveRange(0, 1));
+      final oldMax = pos.maxScrollExtent;
+      // Both pages grow in one layout. Even the first painted frame must
+      // preserve the reading point, not pin to the old scroll boundary.
+      growTail();
+      for (var n = 0; n < 4; n++) {
+        await tester.pump(const Duration(milliseconds: 12));
+        expect(page(22).height, closeTo(540, .1));
+        expect(page(23).height, closeTo(540, .1));
+        expect(page(22).bottom, closeTo(page(23).top, .1));
+        expect(page(22).top + fraction * page(22).height, closeTo(pane.center.dy, .1));
+        expect(pos.maxScrollExtent, closeTo(oldMax + 900, .1));
+        expect(pos.pixels, closeTo(oldMax + 450 * fraction, .1));
+        expect(pos.isScrollingNotifier.value, isFalse);
+      }
+      await _verifyTarget(r, 22);
+      await r.leave();
+    },
+    beforeBounce: (r) async {
+      final short = img.encodePng(img.Image(width: 480, height: 100));
+      for (final i in [22, 23]) {
+        r.files.images[_url(i, 'medium')] = short;
+      }
+      growTail = await _prepareBatch(r, {22: 560, 23: 560}, width: 448);
+    },
+  );
+
   for (final (name, heights) in [
     ('grow', {6: 768, 7: 672, 8: 640}),
     ('shrink', {6: 192, 7: 240, 8: 320}),

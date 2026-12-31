@@ -42,6 +42,7 @@ class _ArtworkScrollViewState extends State<ArtworkScrollView>
   int _pivot = 0;
   bool _initialCover = false;
   (int, double)? _anchor;
+  (int, double)? _reflowAnchor;
   bool _scheduled = false;
   bool _realign = false;
   bool _scrolledSinceSample = false;
@@ -116,6 +117,7 @@ class _ArtworkScrollViewState extends State<ArtworkScrollView>
     _scheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _scheduled = false;
+      _reflowAnchor = null;
       if (!mounted || _paused || !widget.controller.hasClients) return;
       final p = widget.controller.position;
       if (!p.hasContentDimensions || p.viewportDimension <= 0) return;
@@ -184,9 +186,15 @@ class _ArtworkScrollViewState extends State<ArtworkScrollView>
           ? (0, 0.0)
           : (widget.art.pageCount - 1, 1.0);
     }
+    // Keep the same anchor across layout retries. A sliver correction can
+    // move pixels beyond the old range before the new extents are applied;
+    // that is not a new overscroll.
+    final anchor = _reflowAnchor ??= a;
     // Each list measures from its own origin, including the fraction of a
     // page in the upward-growing list before a restored page.
-    return reverse ? (_pivot - a.$1 - 1, 1 - a.$2) : (a.$1 - _pivot, a.$2);
+    return reverse
+        ? (_pivot - anchor.$1 - 1, 1 - anchor.$2)
+        : (anchor.$1 - _pivot, anchor.$2);
   }
 
   @override
