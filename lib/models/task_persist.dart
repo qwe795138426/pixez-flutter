@@ -204,6 +204,17 @@ create table $tableAccount (
     return result;
   }
 
+  // A retry must never recreate a deleted row or overwrite its metadata.
+  Future<bool> markQueued(int id, String url, int status) async {
+    final count = await db.update(
+      tableAccount,
+      {columnStatus: 0},
+      where: '$columnId = ? AND $columnUrl = ? AND $columnStatus = ?',
+      whereArgs: [id, url, status],
+    );
+    return count == 1;
+  }
+
   Future<int> update(TaskPersist todo) async {
     final result = await db.update(tableAccount, todo.toJson(),
         where: '$columnId = ?', whereArgs: [todo.id]);

@@ -20,6 +20,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:bot_toast/bot_toast.dart';
+import 'package:flutter/gestures.dart' show kDoubleTapTimeout;
 import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:pixez/component/pixiv_image.dart';
@@ -40,12 +41,22 @@ part 'save_store.g.dart';
 
 enum SaveState { JOIN, SUCCESS, ALREADY, INQUEUE }
 
-class QueueRetryEntity {
-  String url;
-  Illusts illusts;
-  String fileName;
-  TaskPersist taskPersist;
-  QueueRetryEntity(this.url, this.illusts, this.fileName, this.taskPersist);
+Future<void> retryDownload(
+  Fetcher fetcher,
+  TaskPersist row, {
+  BuildContext? feedback,
+}) async {
+  final result = await fetcher.retry(row);
+  if (feedback == null || !feedback.mounted) return;
+  final strings = I18n.of(feedback);
+  BotToast.showText(
+    text: switch (result) {
+      RetryResult.queued => strings.append_to_query,
+      RetryResult.busy => strings.already_in_query,
+      RetryResult.justSaved => strings.saved,
+      RetryResult.unavailable => strings.failed,
+    },
+  );
 }
 
 class SaveData {
@@ -59,7 +70,7 @@ class SaveStream {
   SaveState state;
   Illusts data;
   int? index;
-  Object? entity;
+  TaskPersist? entity;
 
   SaveStream(this.state, this.data, {this.index, this.entity});
 }
@@ -69,7 +80,19 @@ class JobEntity {
   int? min;
   int? status;
 
-  // JobEntity({required this.max, required this.min, required this.status});
+  JobEntity();
+  JobEntity.finished(this.status) {
+    if (status == 2) _saved = Stopwatch()..start();
+  }
+
+  // A cache hit can finish between the two taps of one double-click.
+  Stopwatch? _saved;
+  bool get justSaved => _saved != null && _saved!.elapsed < kDoubleTapTimeout;
+
+  double? get progress {
+    final total = max ?? 0;
+    return total <= 0 ? null : ((min ?? 0) / total).clamp(0.0, 1.0);
+  }
 }
 
 /// 根据用户设置的格式模板或 JS 脚本生成文件名。
@@ -204,22 +227,13 @@ class SaveStore {
                     ),
                     IconButton(
                       onPressed: () async {
-                        if (stream.entity is QueueRetryEntity) {
-                          QueueRetryEntity entity =
-                              stream.entity as QueueRetryEntity;
-                          final id = entity.taskPersist.id;
-                          if (id != null) {
-                            final scope = PixivImageScope.current();
-                            final fetcher = appContainer.read(fetcherProvider);
-                            fetcher.cancelRow(id);
-                            await fetcher.taskPersistProvider.remove(id);
-                            _joinQueue(
-                              entity.url,
-                              entity.illusts,
-                              entity.fileName,
-                              scope,
-                            );
-                          }
+                        final row = stream.entity;
+                        if (row != null) {
+                          await retryDownload(
+                            appContainer.read(fetcherProvider),
+                            row,
+                            feedback: owner,
+                          );
                         }
                       },
                       icon: Icon(Icons.refresh),
@@ -301,11 +315,7 @@ class SaveStore {
     final result = await fetcher.existingTask(image);
     if (result != null) {
       streamController.add(
-        SaveStream(
-          SaveState.INQUEUE,
-          illusts,
-          entity: QueueRetryEntity(url, illusts, fileName, result),
-        ),
+        SaveStream(SaveState.INQUEUE, illusts, entity: result),
       );
       return;
     }
@@ -355,8 +365,9 @@ class SaveStore {
     String userName,
     int userId,
     int sanityLevel,
-    String fileName,
-  ) async {
+    String fileName, {
+    bool retry = false,
+  }) async {
     final userSetting = appContainer.read(userSettingProvider);
     if (Platform.isAndroid ||
         Platform.isIOS ||
@@ -373,7 +384,7 @@ class SaveStore {
     final saved = await DocumentPlugin.save(
       uint8list,
       fileName,
-      clearOld: userSetting.isClearOldFormatFile,
+      clearOld: !retry && userSetting.isClearOldFormatFile,
     );
     if (saved == false) throw StateError('Image save failed');
   }
@@ -390,14 +401,16 @@ class SaveStore {
   Future<void> saveToGallery(
     Uint8List uint8list,
     Illusts illusts,
-    String fileName,
-  ) async {
+    String fileName, {
+    bool retry = false,
+  }) async {
     await saveToGalleryWithUser(
       uint8list,
       illusts.user.name,
       illusts.user.id,
       illusts.sanityLevel,
       fileName,
+      retry: retry,
     );
   }
 

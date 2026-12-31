@@ -96,6 +96,42 @@ void main() {
     expect(cache.reads, hasLength(2));
   });
 
+  test('a failed refresh must not save the expired display fallback as a successful retry', () async {
+    final cache = _Shared();
+    final view = cache
+        .getFileStream(url, key: 'A', withProgress: true)
+        .toList();
+    await Future<void>.delayed(Duration.zero);
+    final rejected = expectLater(
+      cache.joinOriginal('A', url, (_, _) {})!,
+      throwsStateError,
+    );
+    final stale = FileInfo(
+      MemoryFileSystem().file('old')..writeAsBytesSync([1]),
+      FileSource.Cache,
+      DateTime(2000),
+      url,
+    );
+    cache.reads.single.add(stale);
+    await cache.reads.single.close();
+    expect(await view, [stale]);
+    await rejected;
+  });
+
+  test('unknown length is not one byte of total progress', () async {
+    final file = MemoryFileSystem().file('ok')..writeAsBytesSync([2, 3]);
+    final totals = <int>[];
+    final bytes = await originalBytes(
+      Stream.fromIterable([
+        DownloadProgress(url, null, 2),
+        FileInfo(file, FileSource.Online, DateTime(2040), url),
+      ]),
+      (_, total) => totals.add(total),
+    );
+    expect(bytes, [2, 3]);
+    expect(totals, [0]);
+  });
+
   test('stale display fallback is never uploaded for translation', () async {
     final cache = _Shared();
     final view = cache

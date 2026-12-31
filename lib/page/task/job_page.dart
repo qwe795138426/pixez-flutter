@@ -167,11 +167,11 @@ class _JobPageState extends ConsumerState<JobPage>
     }
   }
 
-  Widget _buildStatusWidget(int i) {
+  Widget _buildStatusWidget(int i, {required bool queued}) {
     switch (i) {
       case 0:
         return Text(
-          "seed",
+          queued ? I18n.of(context).enqueued : "seed",
           style: Theme.of(context).textTheme.bodyMedium!.copyWith(fontSize: 12),
         );
       case 1:
@@ -258,7 +258,7 @@ class _JobPageState extends ConsumerState<JobPage>
                       final results = await taskPersistProvider.getAllAccount();
                       results.forEach((element) {
                         if (element.status == 3) {
-                          _retryJob(element);
+                          _retryJob(element, bulk: true);
                         }
                       });
                       Navigator.of(context).pop();
@@ -270,7 +270,7 @@ class _JobPageState extends ConsumerState<JobPage>
                       final results = await taskPersistProvider.getAllAccount();
                       results.forEach((element) {
                         if (element.status == 0) {
-                          _retryJob(element);
+                          _retryJob(element, bulk: true);
                         }
                       });
                       Navigator.of(context).pop();
@@ -350,7 +350,9 @@ class _JobPageState extends ConsumerState<JobPage>
   }
 
   Widget _buildItem(TaskPersist taskPersist, int index) {
-    JobEntity? jobEntity = fetcher.jobMaps[taskPersist.id];
+    final jobEntity = fetcher.jobMaps[taskPersist.id];
+    final active = jobEntity?.status == 1;
+    final progress = jobEntity?.progress;
     if (currentIndex != 0) {
       if ((jobEntity?.status ?? taskPersist.status) != currentIndex)
         return Visibility(child: Container(height: 0), visible: false);
@@ -383,16 +385,13 @@ class _JobPageState extends ConsumerState<JobPage>
                                 width: 100,
                               ),
                             ),
-                            (jobEntity != null && jobEntity.status != 2)
+                            active
                                 ? Container(
                                     height: 100,
                                     width: 100,
                                     child: Center(
                                       child: CircularProgressIndicator(
-                                        value:
-                                            ((jobEntity.min ?? 0.0) /
-                                                    ((jobEntity.max ?? 0.0)))
-                                                .toDouble(),
+                                        value: progress,
                                         backgroundColor: Colors.grey[200],
                                       ),
                                     ),
@@ -443,6 +442,7 @@ class _JobPageState extends ConsumerState<JobPage>
                             padding: const EdgeInsets.only(right: 16.0),
                             child: _buildStatusWidget(
                               jobEntity?.status ?? taskPersist.status,
+                              queued: jobEntity?.status == 0,
                             ),
                           ),
                         ],
@@ -489,14 +489,13 @@ class _JobPageState extends ConsumerState<JobPage>
                 ),
               ],
             ),
-            (jobEntity != null && jobEntity.status != 2)
+            active
                 ? Positioned(
                     left: 0.0,
                     right: 0.0,
                     bottom: 0.0,
                     child: LinearProgressIndicator(
-                      value: ((jobEntity.min ?? 0.0) / ((jobEntity.max ?? 0.0)))
-                          .toDouble(),
+                      value: progress,
                       backgroundColor: Colors.grey[200],
                     ),
                   )
@@ -516,19 +515,8 @@ class _JobPageState extends ConsumerState<JobPage>
     });
   }
 
-  Future _retryJob(TaskPersist persist) async {
-    if (persist.status == 2) return;
-    final scope = PixivImageScope.current();
-    final downloads = fetcher;
-    final tasks = taskPersistProvider;
-    await _deleteJob(persist);
-    final row = await tasks.insert(persist);
-    await downloads.save(
-      scope.request(row.url),
-      row.toIllusts(),
-      row.fileName,
-      rowId: row.id!,
-    );
-    if (mounted) _refresh();
+  Future<void> _retryJob(TaskPersist row, {bool bulk = false}) async {
+    await retryDownload(fetcher, row, feedback: bulk ? null : context);
+    if (mounted && !bulk) setState(() {});
   }
 }

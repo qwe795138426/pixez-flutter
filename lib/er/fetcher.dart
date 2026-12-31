@@ -43,6 +43,8 @@ typedef _Transport = (String, NetworkMode, String?);
 typedef _Progress = ({String url, int min, int total});
 typedef _Result = ({String key, TransferableTypedData? bytes});
 
+enum RetryResult { queued, busy, justSaved, unavailable }
+
 class TaskBean {
   final PixivImageRequest image;
   final Illusts illusts;
@@ -50,7 +52,15 @@ class TaskBean {
 
   final int rowId;
   bool cancelled = false;
-  TaskBean(this.image, this.illusts, this.fileName, this.rowId);
+  final bool retry;
+  bool admitting = false;
+  TaskBean(
+    this.image,
+    this.illusts,
+    this.fileName,
+    this.rowId, {
+    this.retry = false,
+  });
   String get url => image.url;
   _Transport get transport =>
       (image.scope.source, image.scope.mode, image.scope.proxyUrl);
@@ -111,8 +121,13 @@ class Fetcher {
           _finish(task, result.bytes?.materialize().asUint8List());
       }
     });
+    await startWorker(_messages.sendPort);
+  }
+
+  // Keep the worker boundary injectable without replacing queue or save logic.
+  Future<void> startWorker(SendPort parent) async {
     _isolate = await Isolate.spawn(_entryPoint, (
-      _messages.sendPort,
+      parent,
       RootIsolateToken.instance!,
     ), debugName: 'imageDownloader');
   }
@@ -139,7 +154,42 @@ class Fetcher {
   }) async {
     if (queue.any((task) => task.image.key == image.key)) return;
     queue.add(TaskBean(image, illusts, fileName, rowId));
+    jobMaps[rowId] = JobEntity()..status = 0;
     nextJob();
+  }
+
+  // In-place requeue inspired by 686udjie's upstream PR #1493 (GPL-3.0+).
+  // P28 owns work by row and scoped image key, not by the raw URL alone.
+  Future<RetryResult> retry(TaskPersist row) async {
+    final id = row.id;
+    if (id == null) return RetryResult.unavailable;
+    final image = PixivImageScope.current().request(row.url);
+    if (queue.any((t) => t.rowId == id || t.image.key == image.key)) {
+      return RetryResult.busy;
+    }
+    final previous = jobMaps[id];
+    if (previous?.justSaved == true) return RetryResult.justSaved;
+    // Reserve both identities before yielding to SQLite. cancelRow can still
+    // withdraw the reservation; another completion must not dispatch it yet.
+    final task = TaskBean(image, row.toIllusts(), row.fileName, id, retry: true)
+      ..admitting = true;
+    queue.add(task);
+    try {
+      final updated = await taskPersistProvider.markQueued(
+        id,
+        row.url,
+        previous?.status ?? row.status,
+      );
+      if (!updated || task.cancelled) return RetryResult.unavailable;
+      jobMaps[id] = JobEntity()..status = 0;
+      task.admitting = false;
+    } catch (_) {
+      return RetryResult.unavailable;
+    } finally {
+      if (task.admitting) queue.remove(task);
+    }
+    nextJob();
+    return RetryResult.queued;
   }
 
   void nextJob() {
@@ -148,13 +198,14 @@ class Fetcher {
     final limit = appContainer.read(userSettingProvider).maxRunningTask;
     for (final task in queue) {
       if (_active.length >= limit) break;
-      if (_active.containsKey(task.url)) continue;
+      if (task.admitting || _active.containsKey(task.url)) continue;
       // Drain the previous transport before replacing its adapter. Tasks
       // sharing a transport can download concurrently, even across accounts.
       if (_active.isNotEmpty &&
           _active.values.first.transport != task.transport)
         break;
       _active[task.url] = task;
+      _progress(task, 0, 0);
       final cache = pixivCacheManager;
       final joined = cache is SharedImageReads
           ? cache.joinOriginal(
@@ -204,7 +255,12 @@ class Fetcher {
         try {
           await appContainer
               .read(saveStoreProvider)
-              .saveToGallery(bytes, task.illusts, task.fileName);
+              .saveToGallery(
+                bytes,
+                task.illusts,
+                task.fileName,
+                retry: task.retry,
+              );
           saved = true;
         } catch (_) {
           // Keep the cached file available for a gallery retry.
@@ -220,10 +276,7 @@ class Fetcher {
         HapticUtil.error();
       }
       final status = saved ? 2 : 3;
-      jobMaps[id] = JobEntity()
-        ..status = status
-        ..min = 1
-        ..max = 1;
+      jobMaps[id] = JobEntity.finished(status);
       await taskPersistProvider.update(persisted..status = status);
     } finally {
       _active.remove(url);

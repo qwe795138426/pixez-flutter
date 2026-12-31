@@ -93,12 +93,18 @@ Future<Uint8List> originalBytes(
   FileInfo? latest;
   await for (final result in stream) {
     if (result is DownloadProgress) {
-      onProgress(result.downloaded, result.totalSize ?? 1);
+      // A missing total must render as indeterminate, not 100% after byte 1.
+      onProgress(result.downloaded, result.totalSize ?? 0);
     } else if (result is FileInfo) {
       latest = result;
     }
   }
   if (latest == null) throw StateError('Missing original image');
+  // CacheManager may swallow a refresh failure after yielding a stale preview.
+  if (latest.source == FileSource.Cache &&
+      !latest.validTill.isAfter(DateTime.now())) {
+    throw StateError('Image refresh did not complete');
+  }
   return latest.file.readAsBytes();
 }
 
@@ -234,7 +240,10 @@ class _ImageResponse implements FileServiceResponse {
   Stream<List<int>> get content async* {
     final expected = contentLength;
     var received = 0;
-    await for (final chunk in response.content.timeout(
+    // Only byte progress resets the idle deadline. A slow but moving body
+    // keeps its connection; empty stream events cannot hold a slot forever.
+    final body = response.content.where((chunk) => chunk.isNotEmpty);
+    await for (final chunk in body.timeout(
       const Duration(seconds: 25),
       onTimeout: (sink) {
         // Some bytes may already have reached the cache file. Never append
