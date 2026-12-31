@@ -34,10 +34,6 @@ fun Context.save(byteArray: ByteArray, name: String): String? {
         val parentFile = targetFile.parentFile
         if (parentFile != null && !parentFile.exists())
             parentFile.mkdirs();
-        if (!targetFile.exists())
-            targetFile.createNewFile()
-        else
-            targetFile.delete()
         targetFile.writeBytesOrDelete(byteArray)
         return targetFile.absolutePath
     }
@@ -68,14 +64,19 @@ fun Context.save(byteArray: ByteArray, name: String): String? {
 }
 
 /**
- * Writes [bytes] to this file. If writing fails (e.g. no space left on the
- * device), the file is deleted so that no empty or partial image is left.
+ * For an existing destination, stage a sibling first. Never truncate or
+ * unlink the old image on write failure or if replacement is unsupported.
  */
 fun File.writeBytesOrDelete(bytes: ByteArray) {
+    val fresh = createNewFile()
+    val output = if (fresh) this else File.createTempFile(".pixez-", ".part", parentFile)
     try {
-        outputStream().use { it.write(bytes) }
+        output.outputStream().use { it.write(bytes) }
+        if (!fresh && !output.renameTo(this)) {
+            throw java.io.IOException("Could not replace saved image")
+        }
     } catch (e: Throwable) {
-        delete()
+        output.delete()
         throw e
     }
 }
