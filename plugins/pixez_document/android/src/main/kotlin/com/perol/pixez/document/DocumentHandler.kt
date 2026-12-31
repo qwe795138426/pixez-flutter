@@ -319,6 +319,15 @@ internal class DocumentHandler(private val activity: Activity) :
         val treeDocument = DocumentFile.fromTreeUri(applicationContext, parentUri)!!
         val treeId = DocumentsContract.getTreeDocumentId(treeDocument.uri)
 
+        // SAF has no portable atomic replace. Keep the existing direct lookup
+        // (findFile lists the entire album); never pre-delete a known target.
+        fun createIn(folder: DocumentFile, id: String, name: String): Uri? {
+            val fileId = splicingUrl(id, name)
+            val fileUri = DocumentsContract.buildDocumentUriUsingTree(treeDocument.uri, fileId)
+            if (DocumentFile.fromSingleUri(applicationContext, fileUri)?.exists() == true) return null
+            return folder.createFile(mimeType, name)?.uri
+        }
+
         if (fileName.contains("/")) {
             val names = fileName.split("/")
             if (names.size >= 2) {
@@ -332,7 +341,8 @@ internal class DocumentHandler(private val activity: Activity) :
                                 ?: folderDocument!!.createDirectory(name)!!
                         }
                     }
-                    return folderDocument?.createFile(mimeType, fName)?.uri
+                    val folder = folderDocument ?: return null
+                    return createIn(folder, DocumentsContract.getDocumentId(folder.uri), fName)
                 } catch (e: Throwable) {
                     return null
                 }
@@ -340,22 +350,14 @@ internal class DocumentHandler(private val activity: Activity) :
         }
         if (clearOld && fileName.contains("_p0"))
             treeDocument.findFile(fileName.replace("_p0", ""))
-        val fileId = splicingUrl(treeId, fileName)
-        val fileUri = DocumentsContract.buildDocumentUriUsingTree(treeDocument.uri, fileId)
-        val targetFile = DocumentFile.fromSingleUri(applicationContext, fileUri)
-        if (targetFile != null) {
-            if (targetFile.exists()) {
-                targetFile.delete()
-            }
-        }
-        return treeDocument.createFile(mimeType, fileName)?.uri
+        return createIn(treeDocument, treeId, fileName)
     }
 
     private fun wr(data: ByteArray, uri: Uri) {
         try {
-            contentResolver.openOutputStream(uri, "w")?.use {
-                it.write(data)
-            }
+            val stream = contentResolver.openOutputStream(uri, "w")
+                ?: throw java.io.IOException("Cannot open image output")
+            stream.use { it.write(data) }
         } catch (e: Throwable) {
             // Don't leave an empty document behind, e.g. when out of space.
             try {
