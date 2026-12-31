@@ -82,8 +82,8 @@ android {
         applicationId = packageName
         minSdk = flutter.minSdkVersion
         targetSdk = 37
-        versionCode = 10010180
-        versionName = "0.9.115 Personal 29"
+        versionCode = 10010181
+        versionName = "0.9.115 Personal 30"
         buildConfigField("boolean", "IS_GOOGLEPLAY", isGooglePlay.toString())
         manifestPlaceholders["pixezIsGooglePlay"] = isGooglePlay
         ndk {
