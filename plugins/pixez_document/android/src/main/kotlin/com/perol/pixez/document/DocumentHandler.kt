@@ -79,11 +79,24 @@ internal class DocumentHandler(private val activity: Activity) :
 
     override suspend fun saveFromPath(sourcePath: String, name: String, saveMode: Long, clearOld: Boolean): Boolean {
         val source = File(sourcePath)
-        val saved = saveDocument(name, saveMode, clearOld, source::readBytes) { target ->
+        val saved = saveDocument(name, saveMode, clearOld, {
+            source.readBytes().also { require(it.isNotEmpty()) }
+        }) { target ->
+            // An interrupted copy must not truncate or remove an existing GIF.
+            // Only the temporary sibling belongs to this attempt.
+            require(source.canonicalFile != target.canonicalFile)
+            val staged = File.createTempFile(".pixez-", ".part", target.absoluteFile.parentFile)
             try {
-                source.copyTo(target, overwrite = true)
+                val size = source.length()
+                require(size > 0)
+                val copied = source.inputStream().use { input ->
+                    staged.outputStream().use { output -> input.copyTo(output) }
+                }
+                if (copied != size || !staged.renameTo(target)) {
+                    throw java.io.IOException("Could not save image file")
+                }
             } catch (error: Throwable) {
-                target.delete()
+                staged.delete()
                 throw error
             }
         }
