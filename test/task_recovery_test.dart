@@ -54,7 +54,7 @@ class _Cache extends CacheManager with SharedImageReads {
 // Same message protocol as the isolate, no DNS, native client or sockets.
 class _LocalFetcher extends Fetcher {
   final port = ReceivePort();
-  late final requests = StreamIterator(port.cast<PixivImageRequest>());
+  late final requests = StreamIterator(port);
   late SendPort results;
   @override
   Future<void> startWorker(SendPort parent) async {
@@ -67,7 +67,7 @@ class _LocalFetcher extends Fetcher {
       await requests.moveNext().timeout(const Duration(seconds: 3)),
       isTrue,
     );
-    return requests.current;
+    return requests.current as PixivImageRequest;
   }
 
   void finish(PixivImageRequest image, Uint8List? bytes) {
@@ -251,6 +251,11 @@ void main() {
     await fetcher.retry(old);
     final first = await fetcher.take();
     fetcher.cancelRow(old.id!);
+    expect(
+      await fetcher.requests.moveNext().timeout(const Duration(seconds: 3)),
+      isTrue,
+    );
+    expect(fetcher.requests.current, (cancel: first.key));
     await tasks.remove(old.id!);
     final next = await tasks.insert(sample(0));
     expect(await fetcher.retry(next), RetryResult.queued);

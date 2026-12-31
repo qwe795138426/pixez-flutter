@@ -95,10 +95,13 @@ class Fetcher {
     queue.removeWhere((task) {
       if (task.rowId != id) return false;
       task.cancelled = true;
+      if (identical(_active[task.url], task)) {
+        // The same FIFO port orders cancellation before a same-key replacement.
+        _worker?.send((cancel: task.image.key));
+      }
       return true;
     });
-    // An active transport drains normally; cancellation must not tear down
-    // the image stream still serving the reader or a different account.
+    // A joined UI read has no worker registration, so it continues normally.
   }
 
   Future<void>? _startup;
@@ -302,15 +305,22 @@ Future<Uint8List> downloadOriginal(
   PixivImageRequest image,
   CacheManager cache,
   void Function(int, int) onProgress,
-) => originalBytes(
-  cache.getFileStream(
-    image.resolvedUrl,
-    key: image.key,
-    headers: Hoster.header(url: image.url),
-    withProgress: true,
-  ),
-  onProgress,
-);
+) {
+  Future<Uint8List> read() => originalBytes(
+    cache.getFileStream(
+      image.resolvedUrl,
+      key: image.key,
+      headers: Hoster.header(url: image.url),
+      withProgress: true,
+    ),
+    onProgress,
+  );
+  final service = cache.config.fileService;
+  if (service is OriginalFileService) {
+    return service.track(image.key, image.resolvedUrl, onProgress, read);
+  }
+  return read();
+}
 
 Future<void> _entryPoint((SendPort, RootIsolateToken) message) async {
   final (parent, token) = message;
@@ -319,11 +329,17 @@ Future<void> _entryPoint((SendPort, RootIsolateToken) message) async {
   await Hoster.initMap();
   Hoster.dnsQueryFetcher();
   final dio = Dio();
-  PixivCacheManager.initialize(dio);
+  final originals = OriginalFileService(dio);
+  PixivCacheManager.initialize(dio, worker: originals);
   _Transport? current;
   final requests = ReceivePort();
   parent.send(requests.sendPort);
-  await for (final image in requests.cast<PixivImageRequest>()) {
+  await for (final request in requests) {
+    if (request case (cancel: String key)) {
+      originals.cancel(key);
+      continue;
+    }
+    final image = request as PixivImageRequest;
     final scope = image.scope;
     final transport = (scope.source, scope.mode, scope.proxyUrl);
     if (transport != current) {
