@@ -460,7 +460,13 @@ class _UsersPageState extends ConsumerState<UsersPage>
     );
   }
 
-  _saveUserBg(String url) async {
+  bool _savingBackground = false;
+
+  Future<void> _saveUserBg(String url) async {
+    if (_savingBackground) return;
+    _savingBackground = true;
+    final id = widget.id;
+    final strings = I18n.of(context);
     try {
       final userSetting = ref.read(userSettingProvider);
       final sourceUrl = PixivImageSource.resolve(
@@ -473,10 +479,59 @@ class _UsersPageState extends ConsumerState<UsersPage>
         authHeaders: {'referer': 'https://app-api.pixiv.net/'},
       );
       final bytes = await result.file.readAsBytes();
-      await DocumentPlugin.save(bytes, "${widget.id}_bg.jpg");
-      BotToast.showText(text: I18n.of(context).saved);
-    } catch (e) {
-      print(e);
+      if (bytes.isEmpty) throw StateError('Empty background');
+      var name = '${id}_bg.jpg';
+      while (mounted && widget.id == id) {
+        bool saved;
+        try {
+          saved = await DocumentPlugin.save(bytes, name) == true;
+        } catch (_) {
+          saved = false;
+        }
+        if (!mounted || widget.id != id) return;
+        if (saved) {
+          BotToast.showText(text: strings.saved);
+          return;
+        }
+        // A provider may refuse replacement. Never assume the cause or
+        // overwrite/delete the old document; let the user pick a new name.
+        final alternative =
+            '${id}_bg_${DateTime.now().millisecondsSinceEpoch}.jpg';
+        final next = await showDialog<String>(
+          context: context,
+          builder: (dialog) => ContentDialog(
+            title: Text('${strings.save}: ${strings.failed}'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(name),
+                const SizedBox(height: 12),
+                Button(
+                  onPressed: () => Navigator.pop(dialog, alternative),
+                  child: Text('${strings.save}: $alternative'),
+                ),
+              ],
+            ),
+            actions: [
+              Button(
+                onPressed: () => Navigator.pop(dialog),
+                child: Text(strings.cancel),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(dialog, name),
+                child: Text(strings.retry),
+              ),
+            ],
+          ),
+        );
+        if (next == null) return;
+        name = next;
+      }
+    } catch (_) {
+      if (mounted && widget.id == id) BotToast.showText(text: strings.failed);
+    } finally {
+      _savingBackground = false;
     }
   }
 

@@ -108,8 +108,12 @@ internal class DocumentHandler(private val activity: Activity) :
                 val path = when (saveMode) {
                     0L -> applicationContext.save(readData(), name) ?: return@withContext false
                     1L -> {
+                        // Opening a source may fail. Do not reserve its SAF name
+                        // until the entire payload is ready to write.
+                        val data = readData()
+                        if (data.isEmpty()) return@withContext false
                         val uri = writeFileUri(name, clearOld) ?: return@withContext false
-                        wr(readData(), uri)
+                        wr(data, uri)
                         return@withContext true
                     }
                     2L -> {
@@ -265,10 +269,7 @@ internal class DocumentHandler(private val activity: Activity) :
                         val dirUri =
                             DocumentsContract.buildDocumentUriUsingTree(treeDocument.uri, dirId)
                         val dirDocument = DocumentFile.fromSingleUri(applicationContext, dirUri)
-                        return if (dirDocument == null || !dirDocument.exists()) {
-                            false
-                        } else if (dirDocument.isFile) {
-                            dirDocument.delete()
+                        return if (dirDocument == null || !dirDocument.isDirectory) {
                             false
                         } else {
                             val fileId = splicingUrl(dirId, fName)
@@ -332,16 +333,16 @@ internal class DocumentHandler(private val activity: Activity) :
             val names = fileName.split("/")
             if (names.size >= 2) {
                 try {
-                    var folderDocument: DocumentFile? = treeDocument
+                    var folder = treeDocument
                     val fName = names.last()
                     val list = names.subList(0, names.size - 1)
                     synchronized(safFolderLock) {
                         for (name in list) {
-                            folderDocument = folderDocument!!.findFile(name)
-                                ?: folderDocument!!.createDirectory(name)!!
+                            val child = folder.findFile(name) ?: folder.createDirectory(name) ?: return null
+                            if (!child.isDirectory) return null
+                            folder = child
                         }
                     }
-                    val folder = folderDocument ?: return null
                     return createIn(folder, DocumentsContract.getDocumentId(folder.uri), fName)
                 } catch (e: Throwable) {
                     return null
