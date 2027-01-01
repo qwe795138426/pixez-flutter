@@ -1,38 +1,48 @@
-name: Build Android (unsigned)
+name: PixEz novel rail regression (test only)
 on:
   push:
     branches:
-      - ci/pixez-personal29
+      - ci/pixez-1472-r3-tests
 
 permissions:
   contents: read
 
 concurrency:
-  group: pixez-android-${{ github.ref }}
-  cancel-in-progress: true
+  group: pixez-1472-r3-tests
+  cancel-in-progress: false
 
 jobs:
-  build:
+  test:
     if: >-
       github.repository == 'qwe795138426/pixez-flutter' &&
       github.event_name == 'push' && !github.event.deleted &&
-      github.ref == 'refs/heads/ci/pixez-personal29'
+      github.ref == 'refs/heads/ci/pixez-1472-r3-tests'
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 30
     env:
       FLUTTER_VERSION: '3.50.3'
       FLUTTER_SHA256: 2e33e549e2dc61593bad95296ca55da2bae072c2d84e9c010d80a982037364ce
       RUSTUP_TOOLCHAIN: '1.98.1'
-      ANDROID_BUILD_TOOLS: '36.0.0'
+      EXPECTED_PRODUCT: 4ae9364000768c993cf96cf655d5441d938193fd
+      EXPECTED_RAIL: 6ae18c065babc2b06be64c5512d9007ba92e0ae3
+      EXPECTED_TEST: c5f6cd8bbb4dce20b924b9b06ba9f05ee94da782
+      EXPECTED_LOCK: d02966d56bca0becf7bd802a65541e413e0be645
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+          fetch-depth: 2
 
-      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
-        with:
-          distribution: temurin
-          java-version: '17'
+      - name: Verify frozen source and control boundaries
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = "$EXPECTED_PRODUCT"
+          test "$(git rev-parse HEAD:lib/page/novel/viewer/paragraph_view.dart)" = "$EXPECTED_RAIL"
+          test "$(git rev-parse HEAD:test/novel_android_rail_test.dart)" = "$EXPECTED_TEST"
+          test "$(git rev-parse HEAD:pubspec.lock)" = "$EXPECTED_LOCK"
+          test "$(git diff --name-only HEAD^ HEAD | sort | paste -sd , -)" = '.github/workflows/build_android_unsigned.yml,.github/workflows/build_linux.yml,.github/workflows/build_windows.yml'
+          printf 'source=%s\ncontrol=%s\ntree=%s\n' "$EXPECTED_PRODUCT" "$GITHUB_SHA" "$(git rev-parse HEAD^{tree})"
 
       - name: Install pinned Flutter archive
         run: |
@@ -42,21 +52,13 @@ jobs:
           rm "$RUNNER_TEMP/flutter.tar.xz"
           echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
 
-      - name: Install Android and native test dependencies
+      - name: Install native Linux test dependencies
         run: |
-          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
-          sdkmanager="$sdk/cmdline-tools/latest/bin/sdkmanager"
-          test -x "$sdkmanager" || { echo "Preinstalled sdkmanager not found: $sdkmanager" >&2; exit 1; }
-          export ANDROID_SDK_ROOT="$sdk" ANDROID_HOME="$sdk"
-          printf 'ANDROID_SDK_ROOT=%s\nANDROID_HOME=%s\n' "$sdk" "$sdk" >> "$GITHUB_ENV"
-          "$sdkmanager" --sdk_root="$sdk" --install 'platforms;android-37.0' "build-tools;$ANDROID_BUILD_TOOLS" 'ndk;28.2.13676358'
           sudo apt-get update
           sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-          rustup target add --toolchain "$RUSTUP_TOOLCHAIN" aarch64-linux-android
           flutter --version
           rustc --version
-          df -h "$RUNNER_TEMP"
 
       - name: Restore dependencies and generate code
         run: |
@@ -67,6 +69,11 @@ jobs:
             dart run build_runner build
           )
           dart run build_runner build
+          test -s lib/models/novel_viewer_persist.g.dart
+          git diff --exit-code -- pubspec.yaml pubspec.lock android/app/build.gradle.kts
+
+      - name: Run novel rail target
+        run: flutter test --no-pub --concurrency=1 --reporter expanded test/novel_android_rail_test.dart
 
       - name: Run Flutter regression tests
         run: flutter test --no-pub --reporter expanded --coverage
@@ -77,75 +84,3 @@ jobs:
           if test -s coverage/lcov.info; then
             awk -F'[:,]' '/^DA:/ {total++; if ($3 > 0) hit++} END {if (total) printf "Covered lines: %d/%d (%.2f%%)\n", hit, total, 100*hit/total}' coverage/lcov.info
           fi
-
-      - name: Build unsigned release APKs
-        run: |
-          # Release signing is enabled by the app only if this local file exists.
-          test ! -e android/key.properties
-          flutter build apk --release --no-pub --split-per-abi --target-platform android-arm64
-
-      - name: Verify and prepare APKs for local signing
-        run: |
-          set -euo pipefail
-          sdk="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
-          aapt="$sdk/build-tools/$ANDROID_BUILD_TOOLS/aapt"
-          apksigner="$sdk/build-tools/$ANDROID_BUILD_TOOLS/apksigner"
-          zipalign="$sdk/build-tools/$ANDROID_BUILD_TOOLS/zipalign"
-          test -x "$aapt"
-          test -x "$apksigner"
-          test -x "$zipalign"
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          mkdir dist
-          printf 'commit=%s\nworkflow_run=%s\nattempt=%s\nref=%s\n' \
-            "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_REF" > dist/BUILD_INFO.txt
-          flutter --version >> dist/BUILD_INFO.txt
-          for abi in arm64-v8a; do
-            apk="build/app/outputs/flutter-apk/app-$abi-release.apk"
-            test -s "$apk"
-            badging="$RUNNER_TEMP/pixez-$abi-badging.txt"
-            "$aapt" dump badging "$apk" > "$badging"
-            grep -Fxq "native-code: '$abi'" "$badging"
-            case "$GITHUB_REF" in
-              refs/heads/ci/pixez-personal29)
-                grep -Eq "^package: name='com[.]perol[.]pixez' versionCode='10010182' versionName='0[.]9[.]115 Personal 31'( |$)" "$badging" ;;
-              *) exit 1 ;;
-            esac
-            "$zipalign" -c -P 16 4 "$apk"
-            if "$apksigner" verify "$apk" > "$RUNNER_TEMP/verify-$abi.txt" 2>&1; then
-              echo "Unexpected signed release: $apk" >&2
-              exit 1
-            else
-              # Only a verification failure is expected, not a missing/crashed tool.
-              test "$?" -eq 1
-              grep -Fxq 'DOES NOT VERIFY' "$RUNNER_TEMP/verify-$abi.txt"
-            fi
-            python3 -I - "$apk" "$abi" <<'PY'
-          import sys
-          import zipfile
-          apk, abi = sys.argv[1:]
-          with zipfile.ZipFile(apk) as z:
-              names = set(z.namelist())
-              assert len(names) == len(z.namelist()), "duplicate APK ZIP entry"
-              assert z.testzip() is None, "invalid APK ZIP"
-              assert {f"lib/{abi}/libapp.so", f"lib/{abi}/libflutter.so"} <= names, "wrong native ABI"
-              other = {name.split("/")[1] for name in names if name.startswith("lib/") and name.endswith(".so")}
-              assert other == {abi}, f"unexpected ABI(s): {other}"
-              assert not any(name.upper().startswith("META-INF/") and name.upper().endswith((".RSA", ".DSA", ".EC", ".SF")) for name in names), "signed JAR entry"
-          # APK Signature Scheme v2/v3 stores the magic before the ZIP central directory.
-          with open(apk, "rb") as f, zipfile.ZipFile(apk) as z:
-              f.seek(z.start_dir - 16)
-              assert f.read(16) != b"APK Sig Block 42", "unexpected APK signature block"
-          PY
-            cp "$apk" "dist/pixez-$abi-unsigned.apk"
-            printf 'abi=%s\n' "$abi" >> dist/BUILD_INFO.txt
-            grep '^package: ' "$badging" >> dist/BUILD_INFO.txt
-          done
-          (cd dist && sha256sum *.apk BUILD_INFO.txt > SHA256SUMS && sha256sum -c SHA256SUMS)
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: pixez-android-unsigned-${{ github.sha }}
-          path: dist/
-          if-no-files-found: error
-          retention-days: 1
-          compression-level: 0
