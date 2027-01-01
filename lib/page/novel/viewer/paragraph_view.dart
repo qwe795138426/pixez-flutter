@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart' show Theme;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 import 'package:pixez/models/novel_viewer_persist.dart';
@@ -187,6 +189,27 @@ class ParagraphViewState extends State<ParagraphView> {
   Widget _row(BuildContext context, int index) =>
       SizeChangedLayoutNotifier(child: widget.builder(context, index));
 
+  /// A transient position indicator, not a competing navigation gesture.
+  /// Use the existing viewport metrics; reading anchors are still row/within.
+  Widget _readerRail(BuildContext context, Widget child) {
+    // Flutter already supplies a platform scrollbar on desktop.
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return child;
+    return RawScrollbar(
+      key: const ValueKey('novel.android.scrollbar'),
+      controller: _scroll,
+      thumbVisibility: false,
+      trackVisibility: false,
+      interactive: false,
+      thickness: 4,
+      radius: const Radius.circular(8),
+      mainAxisMargin: 4,
+      crossAxisMargin: 2,
+      scrollbarOrientation: ScrollbarOrientation.right,
+      thumbColor: Theme.of(context).colorScheme.onSurfaceVariant.withAlpha(150),
+      child: child,
+    );
+  }
+
   @override
   Widget build(BuildContext context) =>
       NotificationListener<SizeChangedLayoutNotification>(
@@ -205,23 +228,26 @@ class ParagraphViewState extends State<ParagraphView> {
             }
             return false;
           },
-          child: CustomScrollView(
-            key: ObjectKey(_after),
-            center: _after,
-            controller: _scroll,
-            slivers: [
-              if (_pivot > 0)
+          child: _readerRail(
+            context,
+            CustomScrollView(
+              key: ObjectKey(_after),
+              center: _after,
+              controller: _scroll,
+              slivers: [
+                if (_pivot > 0)
+                  SliverList.builder(
+                    key: _before,
+                    itemCount: _pivot,
+                    itemBuilder: (context, i) => _row(context, _pivot - 1 - i),
+                  ),
                 SliverList.builder(
-                  key: _before,
-                  itemCount: _pivot,
-                  itemBuilder: (context, i) => _row(context, _pivot - 1 - i),
+                  key: _after,
+                  itemCount: widget.count - _pivot,
+                  itemBuilder: (context, i) => _row(context, _pivot + i),
                 ),
-              SliverList.builder(
-                key: _after,
-                itemCount: widget.count - _pivot,
-                itemBuilder: (context, i) => _row(context, _pivot + i),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       );
