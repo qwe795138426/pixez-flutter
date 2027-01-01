@@ -1,0 +1,80 @@
+name: PixEz upstream novel indicator regression (test only)
+on:
+  push:
+    branches:
+      - ci/pixez-1472-upstream-tests
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pixez-1472-upstream-tests
+  cancel-in-progress: false
+
+jobs:
+  test:
+    if: >-
+      github.repository == 'qwe795138426/pixez-flutter' &&
+      github.event_name == 'push' && !github.event.deleted &&
+      github.ref == 'refs/heads/ci/pixez-1472-upstream-tests'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      FLUTTER_VERSION: '3.50.3'
+      FLUTTER_SHA256: 2e33e549e2dc61593bad95296ca55da2bae072c2d84e9c010d80a982037364ce
+      RUSTUP_TOOLCHAIN: '1.98.1'
+      EXPECTED_PRODUCT: be196e60b812874246f2b651c34f66b564b3e997
+      EXPECTED_READER: 70b94b9c5c13b58aeb78d6602605f1d3e2a7f783
+      EXPECTED_HELPER: b050ab2d794ca211aae629148643cb54ae4e2ee5
+      EXPECTED_TEST: 3b9e19a0c0e65a37949bdaa87caee05f61042719
+      EXPECTED_LOCK: 7b3e9dc3f25074a7c3df5dc9b3066cf4fe2c394e
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      - name: Verify frozen upstream source and control boundaries
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = "$EXPECTED_PRODUCT"
+          test "$(git rev-parse HEAD:lib/page/novel/viewer/novel_viewer.dart)" = "$EXPECTED_READER"
+          test "$(git rev-parse HEAD:lib/page/novel/viewer/novel_scroll_indicator.dart)" = "$EXPECTED_HELPER"
+          test "$(git rev-parse HEAD:test/novel_scroll_indicator_test.dart)" = "$EXPECTED_TEST"
+          test "$(git rev-parse HEAD:pubspec.lock)" = "$EXPECTED_LOCK"
+          test "$(git diff --name-only HEAD^ HEAD | sort | paste -sd , -)" = '.github/workflows/build_linux.yml,.github/workflows/build_windows.yml,.github/workflows/novel_indicator_test.yml'
+          printf 'source=%s\ncontrol=%s\ntree=%s\n' "$EXPECTED_PRODUCT" "$GITHUB_SHA" "$(git rev-parse HEAD^{tree})"
+
+      - name: Install pinned Flutter archive
+        run: |
+          curl -fsSL --retry 3 "https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_${FLUTTER_VERSION}-stable.tar.xz" -o "$RUNNER_TEMP/flutter.tar.xz"
+          printf '%s  %s\n' "$FLUTTER_SHA256" "$RUNNER_TEMP/flutter.tar.xz" | sha256sum -c -
+          tar -xJf "$RUNNER_TEMP/flutter.tar.xz" -C "$RUNNER_TEMP"
+          rm "$RUNNER_TEMP/flutter.tar.xz"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+
+      - name: Install native Linux test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          flutter --version
+          rustc --version
+
+      - name: Restore upstream dependencies and generate code
+        run: |
+          flutter pub get --no-example --enforce-lockfile
+          (
+            cd plugins/rhttp/rhttp
+            flutter pub get --no-example
+            dart run build_runner build
+          )
+          dart run build_runner build
+          git diff --exit-code -- pubspec.yaml pubspec.lock android/app/build.gradle.kts
+
+      - name: Run actual upstream novel indicator target
+        run: flutter test --no-pub --concurrency=1 --reporter expanded test/novel_scroll_indicator_test.dart
+
+      - name: Run complete upstream Flutter regression suite
+        run: flutter test --no-pub --reporter expanded --coverage

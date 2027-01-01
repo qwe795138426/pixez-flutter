@@ -2,6 +2,10 @@ name: Build Linux
 
 on:
   push:
+    branches-ignore:
+      - ci/pixez-1472-upstream-tests
+    tags:
+      - "**"
   pull_request:
   workflow_dispatch:
 
