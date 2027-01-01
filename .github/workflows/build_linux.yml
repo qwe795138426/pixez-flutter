@@ -6,6 +6,7 @@ on:
       - ci/pixez-android-unsigned
       - ci/pixez-personal28
       - ci/pixez-personal29
+      - ci/pixez-personal32
     tags:
       - "**"
   pull_request:
