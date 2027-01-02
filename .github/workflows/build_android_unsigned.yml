@@ -2,7 +2,7 @@ name: Build Android (unsigned)
 on:
   push:
     branches:
-      - ci/pixez-personal32
+      - ci/pixez-personal33
 
 permissions:
   contents: read
@@ -16,7 +16,7 @@ jobs:
     if: >-
       github.repository == 'qwe795138426/pixez-flutter' &&
       github.event_name == 'push' && !github.event.deleted &&
-      github.ref == 'refs/heads/ci/pixez-personal32'
+      github.ref == 'refs/heads/ci/pixez-personal33'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -28,19 +28,26 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 4
 
-      - name: Verify frozen Personal 32 product and control boundaries
+      - name: Verify frozen Personal 33 product and control boundaries
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = "19e0f482969774373bf964981d82237af325076c"
-          test "$(git rev-parse HEAD:android/app/build.gradle.kts)" = "790f82321f3508e064ad120b388e059ddf14658e"
+          test "$(git rev-parse HEAD^)" = "d4d8b812b2f35fc2f5a5cb0f359b779ea477e7e9"
+          test "$(git rev-parse HEAD:android/app/build.gradle.kts)" = "f872805797bf75679dd21210acf816e1da0fbe6a"
           test "$(git rev-parse HEAD:lib/page/novel/viewer/paragraph_view.dart)" = "6ae18c065babc2b06be64c5512d9007ba92e0ae3"
           test "$(git rev-parse HEAD:test/novel_android_rail_test.dart)" = "b6249fe3b2a147d6092ae980b9c9ae4745377a64"
           test "$(git rev-parse HEAD:pubspec.lock)" = "d02966d56bca0becf7bd802a65541e413e0be645"
-          test "$(git diff --name-only HEAD^ HEAD | sort | paste -sd , -)" = '.github/workflows/build_android_unsigned.yml,.github/workflows/build_linux.yml,.github/workflows/build_windows.yml'
-          printf 'source=%s\ncontrol=%s\ntree=%s\n' "19e0f482969774373bf964981d82237af325076c" "$GITHUB_SHA" "$(git rev-parse HEAD^{tree})"
+          test "$(git rev-parse HEAD^^)" = "e17b84f0294f2d2cf1b480e373c0efc2d0c99bbc"
+          test "$(git rev-parse HEAD^^^)" = "bd28ed1058ea0397986d6f471eb6c205ae3a3876"
+          test "$(git rev-parse HEAD:lib/fluent/page/user/users_page.dart)" = "306eb80361a252687f775d97e6ad1a987f6fc169"
+          test "$(git rev-parse HEAD:lib/page/user/profile_image.dart)" = "677750471716e770beeae9eb38ad728a7ae4e547"
+          test "$(git rev-parse HEAD:test/fluent_avatar_save_lifetime_test.dart)" = "62d84a8a3f146dc646ebc7014cf6da2ffcea7340"
+          test "$(git diff --name-only HEAD^^^ HEAD^^ | sort | paste -sd , -)" = 'lib/fluent/page/user/users_page.dart,lib/page/user/profile_image.dart'
+          test "$(git diff --name-only HEAD^^ HEAD^ | sort | paste -sd , -)" = 'android/app/build.gradle.kts'
+          test "$(git diff --name-only HEAD^ HEAD | sort | paste -sd , -)" = '.github/workflows/build_android_unsigned.yml,.github/workflows/build_linux.yml,.github/workflows/build_windows.yml,test/fluent_avatar_save_lifetime_test.dart'
+          printf 'source=%s\ncontrol=%s\ntree=%s\n' "d4d8b812b2f35fc2f5a5cb0f359b779ea477e7e9" "$GITHUB_SHA" "$(git rev-parse HEAD^{tree})"
 
       - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
@@ -83,6 +90,9 @@ jobs:
           test -s lib/models/novel_viewer_persist.g.dart
           git diff --exit-code -- pubspec.yaml pubspec.lock android/app/build.gradle.kts
 
+      - name: Analyze changed Fluent avatar save sources
+        run: flutter analyze --no-pub --no-fatal-infos --no-fatal-warnings lib/fluent/page/user/users_page.dart lib/page/user/profile_image.dart test/fluent_avatar_save_lifetime_test.dart
+
       - name: Run Flutter regression tests
         run: flutter test --no-pub --reporter expanded --coverage
 
@@ -121,8 +131,8 @@ jobs:
             "$aapt" dump badging "$apk" > "$badging"
             grep -Fxq "native-code: '$abi'" "$badging"
             case "$GITHUB_REF" in
-              refs/heads/ci/pixez-personal32)
-                grep -Eq "^package: name='com[.]perol[.]pixez' versionCode='10010183' versionName='0[.]9[.]115 Personal 32'( |$)" "$badging" ;;
+              refs/heads/ci/pixez-personal33)
+                grep -Eq "^package: name='com[.]perol[.]pixez' versionCode='10010184' versionName='0[.]9[.]115 Personal 33'( |$)" "$badging" ;;
               *) exit 1 ;;
             esac
             "$zipalign" -c -P 16 4 "$apk"
