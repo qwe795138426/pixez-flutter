@@ -14,15 +14,12 @@
  *
  */
 
-import 'dart:io';
 
 import 'package:bot_toast/bot_toast.dart';
 import 'package:cached_network_image/cached_network_image.dart';
-import 'package:dio/dio.dart';
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:pixez/component/null_hero.dart';
 import 'package:pixez/document_plugin.dart';
 import 'package:pixez/er/hoster.dart';
@@ -40,12 +37,11 @@ import 'package:pixez/fluent/page/user/detail/user_detail.dart';
 import 'package:pixez/fluent/page/user/works/works_page.dart';
 import 'package:pixez/fluent/page/zoom/zoom_page.dart';
 import 'package:pixez/i18n.dart';
-import 'package:pixez/models/illust.dart';
 import 'package:pixez/network/api_client.dart';
+import 'package:pixez/page/user/profile_image.dart';
 import 'package:pixez/page/user/user_store.dart';
 import 'package:pixez/store/account_store.dart';
 import 'package:pixez/store/mute_store.dart';
-import 'package:pixez/store/save_store.dart';
 import 'package:pixez/store/user_setting.dart';
 import 'package:share_plus/share_plus.dart';
 
@@ -392,6 +388,9 @@ class _UsersPageState extends ConsumerState<UsersPage>
                 url: userState.user!.profileImageUrls.medium,
                 size: Size(80, 80),
                 onTap: () {
+                  final user = userState.user;
+                  if (user == null) return;
+                  final avatar = AvatarSaveTarget.fromUser(user);
                   showDialog(
                     context: context,
                     builder: (context) {
@@ -406,8 +405,23 @@ class _UsersPageState extends ConsumerState<UsersPage>
                           ),
                           FilledButton(
                             onPressed: () async {
-                              Navigator.of(context).pop();
-                              await _saveUserC();
+                              if (!mounted) {
+                                Navigator.of(context).pop();
+                                return;
+                              }
+                              final settings = ref.read(userSettingProvider);
+                              final complete = I18n.of(context).complete;
+                              final failed = I18n.of(context).failed;
+                              try {
+                                // Start the existing cache read while the
+                                // confirmed account and image route are current.
+                                final pending = saveProfileAvatar(avatar, settings);
+                                Navigator.of(context).pop();
+                                await pending;
+                                BotToast.showText(text: complete);
+                              } catch (_) {
+                                BotToast.showText(text: failed);
+                              }
                             },
                             child: Text(I18n.of(context).ok),
                           ),
@@ -535,82 +549,6 @@ class _UsersPageState extends ConsumerState<UsersPage>
     }
   }
 
-  Future _saveUserC() async {
-    var url = userState.userDetail!.user.profileImageUrls.medium;
-    String meme = url.split(".").last;
-    if (meme.isEmpty) meme = "jpg";
-    var replaceAll = userState.userDetail!.user.name
-        .replaceAll("/", "")
-        .replaceAll("\\", "")
-        .replaceAll(":", "")
-        .replaceAll("*", "")
-        .replaceAll("?", "")
-        .replaceAll(">", "")
-        .replaceAll("|", "")
-        .replaceAll("<", "");
-    String fileName = "${replaceAll}_${userState.userDetail!.user.id}.${meme}";
-    try {
-      String tempFile = (await getTemporaryDirectory()).path + "/$fileName";
-      final dio = Dio(BaseOptions(headers: Hoster.header(url: url)));
-      final userSetting = ref.read(userSettingProvider);
-      if (userSetting.networkMode.usesAppTransport) {
-        dio.httpClientAdapter = await ApiClient.createCompatibleClient();
-      }
-      final sourceUrl = PixivImageSource.resolve(
-        url,
-        networkMode: userSetting.networkMode,
-        pictureSource: userSetting.pictureSource,
-      );
-      await dio.download(sourceUrl, tempFile, deleteOnError: true);
-      File file = File(tempFile);
-      if (file.existsSync()) {
-        await ref
-            .read(saveStoreProvider)
-            .saveToGallery(
-              file.readAsBytesSync(),
-              Illusts(
-                user: User(
-                  id: userState.userDetail!.user.id,
-                  name: replaceAll,
-                  profileImageUrls: userState.userDetail!.user.profileImageUrls,
-                  isFollowed: userState.userDetail!.user.isFollowed,
-                  account: userState.userDetail!.user.account,
-                  comment: userState.userDetail!.user.comment,
-                ),
-                metaPages: [],
-                type: '',
-                width: 0,
-                series: null,
-                totalComments: 0,
-                totalBookmarks: 0,
-                visible: false,
-                isMuted: false,
-                sanityLevel: 0,
-                tags: [],
-                caption: '',
-                pageCount: 0,
-                metaSinglePage: MetaSinglePage(originalImageUrl: ''),
-                tools: [],
-                height: 0,
-                restrict: 0,
-                createDate: '',
-                id: 0,
-                xRestrict: 0,
-                imageUrls: ImageUrls(squareMedium: '', medium: '', large: ''),
-                title: '',
-                isBookmarked: false,
-                totalView: 0,
-                illustAIType: 1,
-              ),
-              fileName,
-            );
-        BotToast.showText(text: I18n.of(context).complete);
-      } else
-        BotToast.showText(text: I18n.of(context).failed);
-    } catch (e) {
-      print(e);
-    }
-  }
 
   _buildBackground(BuildContext context) {
     return ContextMenu(
